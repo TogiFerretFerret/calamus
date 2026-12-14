@@ -113,9 +113,11 @@ impl Database {
         let first = current.generation.next();
         let mut accepted = Vec::new();
         let mut dirty_count = 0;
+        let mut changed_keys = std::collections::BTreeSet::new();
         for Request { pending, reply } in requests {
             let Pending { base, pin, id, reads, writes } = pending;
             let dirty = !writes.is_empty();
+            let keys: Vec<_> = writes.keys().cloned().collect();
             // Stage graph changes separately: a failed materialization must
             // not retain a vertex or dependency for an aborted transaction.
             let mut graph = scheduler.clone();
@@ -127,7 +129,7 @@ impl Database {
                 if dirty { stage(&mut current, &mut history, base, reads, writes, scheduler.is_none()) } else { Ok(base) }
             })();
             match result {
-                Ok(generation) => { scheduler = graph; dirty_count += usize::from(dirty); accepted.push((reply, pin, generation)); },
+                Ok(generation) => { scheduler = graph; dirty_count += usize::from(dirty); changed_keys.extend(keys); accepted.push((reply, pin, generation)); },
                 Err(error) => { let _ = reply.send(Err(error)); }
             }
         }
@@ -152,6 +154,7 @@ impl Database {
         state.current = current;
         state.history = history;
         state.scheduler = scheduler;
+        if dirty_count != 0 { state.watchers.notify(&changed_keys); }
         for (reply, pin, generation) in accepted {
             drop(pin);
             let _ = reply.send(Ok(generation));

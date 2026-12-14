@@ -112,3 +112,6 @@ mod tests {
         assert_eq!(live.poll().unwrap().unwrap().changes, vec![Change::Delete((b"a".to_vec(), vec![2]))]);
     }
 }
+
+mod push;
+pub use push::{Subscription, QueryEvent, SubscriptionError};

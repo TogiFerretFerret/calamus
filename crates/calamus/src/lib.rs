@@ -6,6 +6,8 @@ extern crate self as calamus;
 mod collection;
 mod managed;
 mod typed_query;
+mod typed_subscription;
+pub use typed_subscription::{TypedSubscription, TypedEvent};
 pub use typed_query::ProjectedRow;
 pub use managed::{ManagedCollection, ManagedError, RecordRows};
 pub use collection::{Collection, CollectionError};

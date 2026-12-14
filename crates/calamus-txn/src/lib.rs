@@ -6,6 +6,8 @@
 
 mod history;
 mod group;
+mod watch;
+pub use watch::{CommitWatch, WatchKey};
 mod mvsg;
 pub use mvsg::Isolation;
 pub use group::GroupStats;
@@ -35,6 +37,7 @@ struct State {
     pins: PinRegistry,
     scheduler: Option<mvsg::Scheduler>,
     event: u64,
+    watchers: watch::Registry,
 }
 
 #[derive(Clone, Default)]
@@ -83,7 +86,7 @@ impl Database {
         let generation = durable.unwrap_or(Generation(0));
         let history = History::restore_feed(generation, &tree.durable_feed()?)?;
         Ok(Self { state: Arc::new(Mutex::new(State {
-            current: Snapshot { generation, tree }, history, pins: PinRegistry::default(), scheduler: (isolation == Isolation::ExperimentalMvsg).then(mvsg::Scheduler::default), event: 0,
+            current: Snapshot { generation, tree }, history, pins: PinRegistry::default(), scheduler: (isolation == Isolation::ExperimentalMvsg).then(mvsg::Scheduler::default), event: 0, watchers: watch::Registry::default(),
         })), queue: Arc::new(group::Coordinator::default()), durable: durable.is_some(), isolation })
     }
 
