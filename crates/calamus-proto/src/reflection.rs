@@ -71,7 +71,7 @@ mod tests{
     struct Item{#[prost(int64,tag="1")] due:i64}
     impl ReflectMessage for Item{
         fn descriptor(&self)->MessageDescriptor{
-            let descriptor:&[u8]=&[10,47,10,10,105,116,101,109,46,112,114,111,116,111,18,4,116,101,115,116,34,19,10,4,73,116,101,109,18,11,10,3,100,117,101,16,1,24,1,32,3,98,6,112,114,111,116,111,51];
+            let descriptor:&[u8]=&[10,47,10,10,105,116,101,109,46,112,114,111,116,111,18,4,116,101,115,116,34,19,10,4,73,116,101,109,18,11,10,3,100,117,101,24,1,32,1,40,3,98,6,112,114,111,116,111,51];
             prost_reflect::DescriptorPool::decode(descriptor).unwrap().get_message_by_name("test.Item").unwrap()
         }
     }
