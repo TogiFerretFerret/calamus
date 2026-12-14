@@ -21,3 +21,11 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
         continue-on-error: true
+      - name: Benchmark smoke
+        if: runner.os == 'Linux'
+        env:
+          CALAMUS_BENCH_ROWS: 1024
+          CALAMUS_BENCH_READS: 2048
+          CALAMUS_BENCH_WRITERS: 4
+          CALAMUS_BENCH_FILE_WRITES: 8
+        run: cargo bench -p calamus --bench workload

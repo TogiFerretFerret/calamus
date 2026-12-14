@@ -228,3 +228,5 @@ impl Transaction {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod loom_tests;

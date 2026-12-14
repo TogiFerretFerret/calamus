@@ -24,7 +24,15 @@ impl FileDevice {
 
     pub fn create_new(path: impl AsRef<Path>, page_size: usize) -> io::Result<Self> {
         Self::validate_size(page_size)?;
-        let file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_WRITE_THROUGH requests file-data and NTFS metadata write-through.
+            options.custom_flags(0x8000_0000);
+        }
+        let file = options.open(path)?;
         Self::locked(file, page_size)
     }
 
@@ -32,6 +40,22 @@ impl FileDevice {
         Self::validate_size(page_size)?;
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         Self::locked(file, page_size)
+    }
+
+    /// Request persistence of the parent directory entry. On Windows this
+    /// is a best-effort request: not all filesystems accept directory flushes.
+    pub fn sync_parent_directory(path: impl AsRef<Path>) -> io::Result<()> {
+        let parent = path.as_ref().parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        #[cfg(unix)]
+        { File::open(parent)?.sync_all() }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_BACKUP_SEMANTICS permits opening a directory.
+            OpenOptions::new().read(true).write(true).custom_flags(0x0200_0000).open(parent)?.sync_all()
+        }
+        #[cfg(not(any(unix, windows)))]
+        { let _ = parent; Err(io::Error::new(io::ErrorKind::Unsupported, "directory sync unsupported")) }
     }
 
     fn locked(file: File, size: usize) -> io::Result<Self> {

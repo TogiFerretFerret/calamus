@@ -1,6 +1,6 @@
 use calamus_tree::{Key, Value};
 use calamus_types::Generation;
-use std::{collections::{BTreeMap, BTreeSet, VecDeque}, ops::Bound};
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, ops::Bound, sync::Arc};
 
 const FEED_CAPACITY: usize = 256;
 const FEED_BYTES: usize = 8 * 1024 * 1024;
@@ -85,9 +85,9 @@ struct Record {
 #[derive(Clone)]
 pub(crate) struct History {
     latest: BTreeMap<Key, Generation>,
-    commits: VecDeque<Record>,
+    commits: VecDeque<Arc<Record>>,
     edges: Vec<Dependency>,
-    feed: VecDeque<(ChangeBatch, usize)>,
+    feed: VecDeque<(Arc<ChangeBatch>, usize)>,
     feed_floor: Generation,
     feed_bytes: usize,
 }
@@ -128,7 +128,7 @@ impl History {
             }
         }
         for key in &writes { self.latest.insert(key.clone(), generation); }
-        self.commits.push_back(Record { generation, reads, writes });
+        self.commits.push_back(Arc::new(Record { generation, reads, writes }));
         let size = batch_size(&changes);
         if size > FEED_BYTES {
             self.feed.clear();
@@ -141,7 +141,7 @@ impl History {
                     self.feed_bytes -= bytes;
                 }
             }
-            self.feed.push_back((ChangeBatch { generation, changes }, size));
+            self.feed.push_back((Arc::new(ChangeBatch { generation, changes }), size));
             self.feed_bytes += size;
         }
     }
@@ -149,8 +149,8 @@ impl History {
     pub fn prune(&mut self, cutoff: Generation) {
         while self.commits.front().is_some_and(|record| record.generation <= cutoff) {
             let record = self.commits.pop_front().unwrap();
-            for key in record.writes {
-                if self.latest.get(&key) == Some(&record.generation) { self.latest.remove(&key); }
+            for key in &record.writes {
+                if self.latest.get(key) == Some(&record.generation) { self.latest.remove(key); }
             }
         }
         self.edges.retain(|edge| edge.earlier > cutoff);
@@ -165,7 +165,7 @@ impl History {
 
     pub fn changes_since(&self, after: Generation, current: Generation) -> ChangeFeed {
         if after < self.feed_floor { return ChangeFeed::ResetRequired { current }; }
-        ChangeFeed::Batches(self.feed.iter().filter(|(b, _)| b.generation > after).map(|(b, _)| b.clone()).collect())
+        ChangeFeed::Batches(self.feed.iter().filter(|(b, _)| b.generation > after).map(|(b, _)| b.as_ref().clone()).collect())
     }
 }
 
@@ -253,7 +253,7 @@ mod persistent {
                 let size = batch_size(&changes);
                 history.feed_bytes = history.feed_bytes.checked_add(size).ok_or_else(corrupt)?;
                 if history.feed_bytes > FEED_BYTES { return Err(corrupt()); }
-                history.feed.push_back((ChangeBatch { generation, changes }, size));
+                history.feed.push_back((Arc::new(ChangeBatch { generation, changes }), size));
                 previous = generation;
             }
             if !input.is_empty() || previous != current { return Err(corrupt()); }

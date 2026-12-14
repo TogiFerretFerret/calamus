@@ -6,7 +6,7 @@ Calamus targets local-first applications, with Talon as its first intended consu
 
 ## Status
 
-Pre-alpha. All 21 crates contain basic implementations. The database uses a page-backed copy-on-write B+ tree with a memory device by default. File databases use checksummed alternating superblocks and flush-before-publication commits. Crash-boundary tests are a baseline, not a production durability certification. Do not use for irreplaceable data. APIs and formats are unstable; performance targets are unmeasured.
+Pre-alpha. All 21 crates contain basic implementations. The database uses a page-backed copy-on-write B+ tree with a memory device by default. File databases use checksummed alternating superblocks and flush-before-publication commits. Crash-boundary tests are a baseline, not a production durability certification. Do not use for irreplaceable data. APIs and formats are unstable; performance targets are not certified. A reproducible benchmark harness is available.
 
 ## Quick start
 
@@ -26,7 +26,7 @@ let rows = execute(&db.snapshot().unwrap(), &query).unwrap();
 assert_eq!(rows.len(), 1);
 ```
 
-The tree uses immutable encoded pages and commit-order serializable optimistic transaction validation. Old snapshots retain their root page IDs. The pager uses a bounded CLOCK cache, nodes use compressed slot directories, and large values use overflow pages. Explicit reclamation protects live snapshots and both recovery roots. Independent stale writers rebase and commit; newer changes to read points, predicates or written keys cause conflicts. Live queries poll snapshots and produce row deltas. Schema and catalog metadata are not durably stored or enforced by the reference transaction engine.
+The tree uses immutable encoded pages and commit-order serializable optimistic transaction validation. Old snapshots retain their root page IDs. The pager uses a bounded CLOCK cache, nodes use compressed slot directories, and large values use overflow pages. Budgeted incremental reclamation and explicit full sweeps protect live snapshots and both recovery roots. Independent stale writers rebase and commit; newer changes to read points, predicates or written keys cause conflicts. An opt-in experimental MVSG scheduler is available; OCC remains the default. File commits use adaptive group publication and persist the bounded logical change feed. Live queries poll snapshots and produce row deltas. Schema and catalog metadata are not durably stored or enforced by the reference transaction engine.
 
 For file-backed transactions:
 
@@ -40,19 +40,20 @@ let db = calamus::Database::open_file("calamus.db").unwrap();
 assert_eq!(db.snapshot().unwrap().tree().get(b"key").unwrap(), Some(vec![42; 10_000]));
 ```
 
-File devices hold exclusive advisory OS locks; other programs must honor them. Unix creation also syncs the parent directory. The default page size is 4096 bytes. Reclaim explicitly with `db.reclaim()`; periodic reclamation also runs before every 64th dirty commit. The current disk format is incompatible with earlier experimental tree checkpoints.
+File devices hold exclusive advisory OS locks; other programs must honor them. Unix creation also syncs the parent directory. Windows requests write-through creation and attempts a directory flush; namespace durability is not guaranteed on all filesystems. The default page size is 4096 bytes. Reclaim explicitly with `db.reclaim()`; incremental collection runs with a 32-work-unit budget per dirty group. The SB02 format is incompatible with SB01 and earlier experimental tree checkpoints.
 
 See [crate boundaries](docs/crates.md), [architecture](docs/rfcs/0001-architecture.md) and [current semantics](docs/reference.md), and [RFC implementation status](docs/rfc-status.md).
 
 ## Development
 
-Rust edition 2024, minimum Rust 1.89; no external dependencies.
+Rust edition 2024, minimum Rust 1.89; no external runtime dependencies. Loom is a development-only dependency.
 
 ```sh
 cargo run -p calamus-cli -- demo
 cargo test --workspace
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
+cargo bench -p calamus --bench workload
 ```
 
 Licensed under [MIT](LICENSE).

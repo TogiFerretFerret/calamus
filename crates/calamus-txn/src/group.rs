@@ -25,9 +25,20 @@ pub struct GroupStats {
 }
 
 #[derive(Default)]
+pub(crate) struct Leadership { running: bool }
+impl Leadership {
+    pub fn claim(&mut self) -> bool {
+        if self.running { return false; }
+        self.running = true;
+        true
+    }
+    pub fn finish(&mut self) { self.running = false; }
+}
+
+#[derive(Default)]
 struct Queue {
     pending: VecDeque<Request>,
-    running: bool,
+    leadership: Leadership,
     stats: GroupStats,
 }
 
@@ -52,11 +63,10 @@ impl Database {
                 Err(mpsc::TryRecvError::Disconnected) => return Err(TxnError::Poisoned),
                 Err(mpsc::TryRecvError::Empty) => {}
             }
-            if q.running {
+            if !q.leadership.claim() {
                 q = self.queue.wake.wait(q).map_err(|_| TxnError::Poisoned)?;
                 continue;
             }
-            q.running = true;
             // Coalescing window grows under observed contention; skip when full.
             let wait = if self.durable && q.pending.len() < MAX_BATCH {
                 40 + 15 * q.stats.last_batch.min(16) as u64
@@ -75,7 +85,7 @@ impl Database {
                 q.stats.largest_batch = q.stats.largest_batch.max(committed);
             }
             q.stats.last_batch = committed;
-            q.running = false;
+            q.leadership.finish();
             self.queue.wake.notify_all();
         }
     }

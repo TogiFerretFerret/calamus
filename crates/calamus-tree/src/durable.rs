@@ -123,16 +123,24 @@ impl Tree {
 
     /// Create a fresh file (fails if the path already exists).
     pub fn create_file(path: impl AsRef<Path>) -> Result<Self, TreeError> {
+        Self::create_file_with_namespace_status(path).map(|(tree, _)| tree)
+    }
+
+    /// Return whether the parent-directory flush request succeeded. On Windows
+    /// write-through creation is also requested, but a successful directory
+    /// flush is not a portable proof of namespace durability.
+    pub fn create_file_with_namespace_status(path: impl AsRef<Path>) -> Result<(Self, bool), TreeError> {
         let device = FileDevice::create_new(path.as_ref(), DEFAULT_PAGE_SIZE)
             .map_err(PagerError::Io)?;
         let tree = Self::create_durable(device)?;
-        // On Unix persist the directory entry after the file metadata is synced.
+        let sync = FileDevice::sync_parent_directory(path);
         #[cfg(unix)]
-        {
-            let parent = path.as_ref().parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-            std::fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(PagerError::Io)?;
-        }
-        Ok(tree)
+        if let Err(error) = sync { return Err(PagerError::Io(error).into()); }
+        #[cfg(unix)]
+        let synced = true;
+        #[cfg(not(unix))]
+        let synced = sync.is_ok();
+        Ok((tree, synced))
     }
 
     /// Open an existing file using the default page size.

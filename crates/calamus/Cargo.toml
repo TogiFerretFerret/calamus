@@ -29,3 +29,7 @@ calamus-exec.workspace = true
 calamus-reactive.workspace = true
 calamus-derive.workspace = true
 calamus-proto.workspace = true
+
+[[bench]]
+name = "workload"
+harness = false
