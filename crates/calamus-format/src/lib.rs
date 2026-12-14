@@ -29,16 +29,23 @@ pub enum PageError {
     Padding,
 }
 
-fn checksum(page: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for (i, &byte) in page.iter().enumerate() {
-        crc ^= u32::from(if (28..32).contains(&i) { 0 } else { byte });
-        for _ in 0..8 {
-            let mask = 0u32.wrapping_sub(crc & 1);
-            crc = (crc >> 1) ^ (0x82f6_3b78 & mask);
-        }
+const fn tables()->[[u32;256];8]{
+    let mut t=[[0;256];8];let mut i=0;
+    while i<256{let mut c=i as u32;let mut j=0;while j<8{c=(c>>1)^(0x82f63b78 & 0u32.wrapping_sub(c&1));j+=1;}t[0][i]=c;i+=1;}
+    let mut n=1;while n<8{let mut i=0;while i<256{let c=t[n-1][i];t[n][i]=(c>>8)^t[0][(c&255) as usize];i+=1;}n+=1;}t
+}
+const CRC:[[u32;256];8]=tables();
+fn extend(mut crc:u32,bytes:&[u8])->u32{
+    let mut chunks=bytes.chunks_exact(8);
+    for b in &mut chunks{
+        let a=u32::from_le_bytes(b[..4].try_into().unwrap())^crc;
+        crc=CRC[7][(a&255) as usize]^CRC[6][((a>>8)&255) as usize]^CRC[5][((a>>16)&255) as usize]^CRC[4][(a>>24) as usize]^CRC[3][b[4] as usize]^CRC[2][b[5] as usize]^CRC[1][b[6] as usize]^CRC[0][b[7] as usize];
     }
-    !crc
+    for &b in chunks.remainder(){crc=(crc>>8)^CRC[0][((crc^u32::from(b))&255) as usize];}crc
+}
+fn checksum(page:&[u8])->u32{
+    let start=page.len().min(28);let end=page.len().min(32);
+    !extend(extend(extend(!0,&page[..start]),&[0;4][..end-start]),&page[end..])
 }
 
 pub fn encode(page: &mut [u8], header: Header, payload: &[u8]) -> Result<(), PageError> {
@@ -130,5 +137,18 @@ mod golden {
         let header=Header{kind:20,id:PageId(4),generation:Generation(7)};
         let mut page=[0;64];encode(&mut page,header,b"abc").unwrap();assert_eq!(page,expected);
         assert_eq!(decode(&expected),Ok((header,b"abc".as_slice())));
+    }
+}
+
+#[cfg(test)]
+mod differential_crc{
+    use super::*;
+    #[test] fn slicing_matches_bitwise(){
+        for n in 0..513{
+            let p:Vec<_>=(0..n).map(|i|(i*71+n*13) as u8).collect();
+            let mut c=!0u32;
+            for (i,b) in p.iter().enumerate(){c^=u32::from(if (28..32).contains(&i){0}else{*b});for _ in 0..8{c=(c>>1)^(0x82f63b78&0u32.wrapping_sub(c&1));}}
+            assert_eq!(checksum(&p),!c);
+        }
     }
 }

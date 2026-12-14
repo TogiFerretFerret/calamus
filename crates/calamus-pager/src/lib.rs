@@ -78,23 +78,27 @@ impl Cache {
 
 pub struct Pager<D> {
     device: D,
-    cache: Mutex<Cache>,
+    cache: Vec<Mutex<Cache>>,
 }
 
 impl<D: PageDevice> Pager<D> {
     pub fn new(device: D) -> Result<Self, PagerError> {
-        Self::with_cache(device, 128)
+        Self::with_cache(device, 1024)
     }
 
     pub fn with_cache(device: D, capacity: usize) -> Result<Self, PagerError> {
         if device.page_size() < format::HEADER_LEN {
             return Err(PageError::Size.into());
         }
-        Ok(Self { device, cache: Mutex::new(Cache::new(capacity)) })
+        let shards = capacity.clamp(1, 16);
+        let cache = (0..shards).map(|i| Mutex::new(Cache::new(capacity / shards + usize::from(i < capacity % shards)))).collect();
+        Ok(Self { device, cache })
     }
 
+    fn shard(&self, id: PageId) -> &Mutex<Cache> { &self.cache[(id.0 % self.cache.len() as u64) as usize] }
+
     pub fn read(&self, id: PageId, maximum: Generation) -> Result<(Header, Vec<u8>), PagerError> {
-        let mut cache = self.cache.lock().map_err(|_| io::Error::other("cache poisoned"))?;
+        let mut cache = self.shard(id).lock().map_err(|_| io::Error::other("cache poisoned"))?;
         if let Some(entry) = cache.entries.get_mut(&id) {
             if entry.header.generation > maximum {
                 return Err(PagerError::FutureGeneration { maximum, actual: entry.header.generation });
@@ -120,20 +124,19 @@ impl<D: PageDevice> Pager<D> {
     pub fn write_unpublished(&self, header: Header, payload: &[u8]) -> Result<(), PagerError> {
         let mut page = vec![0; self.device.page_size()];
         format::encode(&mut page, header, payload)?;
-        let mut cache = self.cache.lock().map_err(|_| io::Error::other("cache poisoned"))?;
+        let mut cache = self.shard(header.id).lock().map_err(|_| io::Error::other("cache poisoned"))?;
         cache.invalidate(header.id);
         self.device.write_page(header.id, &page)?;
         Ok(())
     }
 
     pub fn clear_cache(&self) -> Result<(), PagerError> {
-        let mut cache = self.cache.lock().map_err(|_| io::Error::other("cache poisoned"))?;
-        *cache = Cache::new(cache.capacity);
+        for shard in &self.cache { let mut cache = shard.lock().map_err(|_| io::Error::other("cache poisoned"))?; *cache = Cache::new(cache.capacity); }
         Ok(())
     }
 
     pub fn cached_pages(&self) -> Result<usize, PagerError> {
-        Ok(self.cache.lock().map_err(|_| io::Error::other("cache poisoned"))?.entries.len())
+        let mut n=0; for shard in &self.cache { n += shard.lock().map_err(|_| io::Error::other("cache poisoned"))?.entries.len(); } Ok(n)
     }
 
     /// Device flush, not transaction commit or root publication.

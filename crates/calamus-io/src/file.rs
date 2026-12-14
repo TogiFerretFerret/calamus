@@ -1,12 +1,19 @@
-//! Portable file-backed device. A mutex serializes seek/read/write operations.
-//! Future backends can use native positional I/O without changing PageDevice.
+//! File-backed device. Unix uses native positional I/O; other targets retain serialized cursor I/O.
 
 use crate::PageDevice;
 use calamus_types::PageId;
-use std::{fs::{File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, path::Path, sync::Mutex};
+use std::{fs::{File, OpenOptions}, io, path::Path};
+
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
+#[cfg(not(unix))]
+use std::{io::{Read, Seek, SeekFrom, Write}, sync::Mutex};
 
 pub struct FileDevice {
     size: usize,
+    #[cfg(unix)]
+    file: File,
+    #[cfg(not(unix))]
     file: Mutex<File>,
 }
 
@@ -60,7 +67,7 @@ impl FileDevice {
 
     fn locked(file: File, size: usize) -> io::Result<Self> {
         file.try_lock().map_err(io::Error::other)?;
-        Ok(Self { size, file: Mutex::new(file) })
+        Ok(Self { size, #[cfg(unix)] file, #[cfg(not(unix))] file: Mutex::new(file) })
     }
 
     fn validate_size(page_size: usize) -> io::Result<()> {
@@ -89,20 +96,19 @@ impl PageDevice for FileDevice {
 
     fn read_page(&self, id: PageId, out: &mut [u8]) -> io::Result<()> {
         let offset = self.offset(id, out.len())?;
-        let mut file = self.file.lock().map_err(|_| io::Error::other("file lock poisoned"))?;
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(out)
+        #[cfg(unix)] { self.file.read_exact_at(out, offset) }
+        #[cfg(not(unix))] { let mut file = self.file.lock().map_err(|_| io::Error::other("file lock poisoned"))?; file.seek(SeekFrom::Start(offset))?; file.read_exact(out) }
     }
 
     fn write_page(&self, id: PageId, page: &[u8]) -> io::Result<()> {
         let offset = self.offset(id, page.len())?;
-        let mut file = self.file.lock().map_err(|_| io::Error::other("file lock poisoned"))?;
-        file.seek(SeekFrom::Start(offset))?;
-        file.write_all(page)
+        #[cfg(unix)] { self.file.write_all_at(page, offset) }
+        #[cfg(not(unix))] { let mut file = self.file.lock().map_err(|_| io::Error::other("file lock poisoned"))?; file.seek(SeekFrom::Start(offset))?; file.write_all(page) }
     }
 
     fn flush(&self) -> io::Result<()> {
-        self.file.lock().map_err(|_| io::Error::other("file lock poisoned"))?.sync_all()
+        #[cfg(unix)] { self.file.sync_all() }
+        #[cfg(not(unix))] { self.file.lock().map_err(|_| io::Error::other("file lock poisoned"))?.sync_all() }
     }
 }
 
