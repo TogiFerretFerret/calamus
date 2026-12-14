@@ -22,7 +22,7 @@ impl KeyRange {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ReadSet {
     pub points: BTreeSet<Key>,
     pub ranges: BTreeSet<KeyRange>,
@@ -75,12 +75,14 @@ pub struct HistoryStats {
     pub feed_bytes: usize,
 }
 
+#[derive(Clone)]
 struct Record {
     generation: Generation,
     reads: ReadSet,
     writes: BTreeSet<Key>,
 }
 
+#[derive(Clone)]
 pub(crate) struct History {
     latest: BTreeMap<Key, Generation>,
     commits: VecDeque<Record>,
@@ -127,9 +129,7 @@ impl History {
         }
         for key in &writes { self.latest.insert(key.clone(), generation); }
         self.commits.push_back(Record { generation, reads, writes });
-        let size = changes.iter().fold(32usize, |n, c| n.saturating_add(64)
-            .saturating_add(c.key.len()).saturating_add(c.before.as_ref().map_or(0, Vec::len))
-            .saturating_add(c.after.as_ref().map_or(0, Vec::len)));
+        let size = batch_size(&changes);
         if size > FEED_BYTES {
             self.feed.clear();
             self.feed_bytes = 0;
@@ -166,5 +166,114 @@ impl History {
     pub fn changes_since(&self, after: Generation, current: Generation) -> ChangeFeed {
         if after < self.feed_floor { return ChangeFeed::ResetRequired { current }; }
         ChangeFeed::Batches(self.feed.iter().filter(|(b, _)| b.generation > after).map(|(b, _)| b.clone()).collect())
+    }
+}
+
+fn batch_size(changes: &[Change]) -> usize {
+    changes.iter().fold(32usize, |n, c| n.saturating_add(64)
+        .saturating_add(c.key.len()).saturating_add(c.before.as_ref().map_or(0, Vec::len))
+        .saturating_add(c.after.as_ref().map_or(0, Vec::len)))
+}
+
+mod persistent {
+    use super::*;
+    use calamus_tree::TreeError;
+
+    fn corrupt() -> TreeError { TreeError::Corrupt("invalid logical change feed") }
+    fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8], TreeError> {
+        if n > input.len() { return Err(corrupt()); }
+        let (head, tail) = input.split_at(n);
+        *input = tail;
+        Ok(head)
+    }
+    fn u32_at(input: &mut &[u8]) -> Result<u32, TreeError> {
+        Ok(u32::from_le_bytes(take(input,4)?.try_into().unwrap()))
+    }
+    fn u64_at(input: &mut &[u8]) -> Result<u64, TreeError> {
+        Ok(u64::from_le_bytes(take(input,8)?.try_into().unwrap()))
+    }
+    fn put_bytes(out: &mut Vec<u8>, bytes: Option<&[u8]>) -> Result<(), TreeError> {
+        match bytes {
+            None => out.extend_from_slice(&u32::MAX.to_le_bytes()),
+            Some(bytes) => {
+                let len = u32::try_from(bytes.len()).map_err(|_| TreeError::EntryTooLarge)?;
+                if len == u32::MAX { return Err(TreeError::EntryTooLarge); }
+                out.extend_from_slice(&len.to_le_bytes());
+                out.extend_from_slice(bytes);
+            }
+        }
+        Ok(())
+    }
+    fn get_bytes(input: &mut &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
+        let n = u32_at(input)?;
+        if n == u32::MAX { return Ok(None); }
+        Ok(Some(take(input,n as usize)?.to_vec()))
+    }
+
+    impl History {
+        pub(crate) fn encode_feed(&self) -> Result<Vec<u8>, TreeError> {
+            let mut out = b"CF01".to_vec();
+            out.extend_from_slice(&self.feed_floor.0.to_le_bytes());
+            out.extend_from_slice(&(self.feed.len() as u32).to_le_bytes());
+            for (batch, _) in &self.feed {
+                out.extend_from_slice(&batch.generation.0.to_le_bytes());
+                out.extend_from_slice(&u32::try_from(batch.changes.len()).map_err(|_| TreeError::EntryTooLarge)?.to_le_bytes());
+                for change in &batch.changes {
+                    put_bytes(&mut out, Some(&change.key))?;
+                    put_bytes(&mut out, change.before.as_deref())?;
+                    put_bytes(&mut out, change.after.as_deref())?;
+                }
+            }
+            Ok(out)
+        }
+
+        pub(crate) fn restore_feed(current: Generation, mut input: &[u8]) -> Result<Self, TreeError> {
+            let mut history = Self::new(current);
+            if input.is_empty() { return Ok(history); }
+            if input.len() > FEED_BYTES + 16 || take(&mut input,4)? != b"CF01" { return Err(corrupt()); }
+            let floor = Generation(u64_at(&mut input)?);
+            let count = u32_at(&mut input)? as usize;
+            if floor > current || count > FEED_CAPACITY { return Err(corrupt()); }
+            history.feed_floor = floor;
+            let mut previous = floor;
+            for _ in 0..count {
+                let generation = Generation(u64_at(&mut input)?);
+                let n = u32_at(&mut input)? as usize;
+                if previous.next() != Some(generation) || generation > current || n > input.len()/12 {
+                    return Err(corrupt());
+                }
+                let mut changes = Vec::new();
+                for _ in 0..n {
+                    let key = get_bytes(&mut input)?.ok_or_else(corrupt)?;
+                    let before = get_bytes(&mut input)?;
+                    let after = get_bytes(&mut input)?;
+                    if before == after || changes.last().is_some_and(|c: &Change| c.key >= key) { return Err(corrupt()); }
+                    changes.push(Change { key, before, after });
+                }
+                let size = batch_size(&changes);
+                history.feed_bytes = history.feed_bytes.checked_add(size).ok_or_else(corrupt)?;
+                if history.feed_bytes > FEED_BYTES { return Err(corrupt()); }
+                history.feed.push_back((ChangeBatch { generation, changes }, size));
+                previous = generation;
+            }
+            if !input.is_empty() || previous != current { return Err(corrupt()); }
+            Ok(history)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn feed_roundtrip_and_truncated_rejection() {
+            let mut h = History::new(Generation(0));
+            h.record(Generation(1), ReadSet::default(), BTreeSet::new(), vec![Change {
+                key: b"x".to_vec(), before: None, after: Some(vec![1; 100]),
+            }]);
+            let bytes = h.encode_feed().unwrap();
+            let restored = History::restore_feed(Generation(1), &bytes).unwrap();
+            assert_eq!(h.changes_since(Generation(0),Generation(1)), restored.changes_since(Generation(0),Generation(1)));
+            for n in 1..bytes.len() { assert!(History::restore_feed(Generation(1), &bytes[..n]).is_err()); }
+        }
     }
 }

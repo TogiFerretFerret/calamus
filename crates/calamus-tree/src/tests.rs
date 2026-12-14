@@ -165,6 +165,7 @@ struct FaultDevice {
     inner: MemoryDevice,
     fail_write: Arc<AtomicBool>,
     corrupt_read: Arc<AtomicBool>,
+    metadata_only: bool,
 }
 
 impl PageDevice for FaultDevice {
@@ -175,7 +176,7 @@ impl PageDevice for FaultDevice {
         Ok(())
     }
     fn write_page(&self, id: PageId, page: &[u8]) -> io::Result<()> {
-        if self.fail_write.load(Ordering::Relaxed) { return Err(io::Error::other("injected write failure")); }
+        if self.fail_write.load(Ordering::Relaxed) && (!self.metadata_only || id.0 < 2) { return Err(io::Error::other("injected write failure")); }
         self.inner.write_page(id, page)
     }
     fn flush(&self) -> io::Result<()> { self.inner.flush() }
@@ -185,7 +186,7 @@ impl PageDevice for FaultDevice {
 fn io_errors_preserve_root_and_corruption_is_not_missing_data() {
     let fail = Arc::new(AtomicBool::new(false));
     let corrupt = Arc::new(AtomicBool::new(false));
-    let mut tree = Tree::new(FaultDevice { inner: MemoryDevice::new(128).unwrap(), fail_write: Arc::clone(&fail), corrupt_read: Arc::clone(&corrupt) }).unwrap();
+    let mut tree = Tree::new(FaultDevice { inner: MemoryDevice::new(128).unwrap(), fail_write: Arc::clone(&fail), corrupt_read: Arc::clone(&corrupt), metadata_only: false }).unwrap();
     tree.insert(b"a".to_vec(), vec![1]).unwrap();
     let root = tree.root;
     fail.store(true, Ordering::Relaxed);
@@ -299,7 +300,7 @@ fn durable_slots_survive_reclamation_and_reopen() {
 #[test]
 fn ambiguous_publication_freezes_writes_and_reclamation() {
     let fail = Arc::new(AtomicBool::new(false));
-    let mut tree = Tree::create_durable(FaultDevice { inner: MemoryDevice::new(256).unwrap(), fail_write: Arc::clone(&fail), corrupt_read: Arc::new(AtomicBool::new(false)) }).unwrap();
+    let mut tree = Tree::create_durable(FaultDevice { inner: MemoryDevice::new(256).unwrap(), fail_write: Arc::clone(&fail), corrupt_read: Arc::new(AtomicBool::new(false)), metadata_only: true }).unwrap();
     tree.insert(b"a".to_vec(), vec![1]).unwrap();
     fail.store(true, Ordering::Relaxed);
     assert!(matches!(tree.publish(Generation(1)), Err(TreeError::PublicationUncertain)));

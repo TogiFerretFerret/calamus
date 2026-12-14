@@ -2,9 +2,11 @@
 //! Read-only transactions serialize at snapshot acquisition. Dirty transactions
 //! validate point/range reads and writes against committed versions newer than
 //! their base, rebase a logical overlay, and publish under a coordinator lock.
-//! No full MVSG scheduling or group commit yet.
+//! A caller-led commit queue batches logical commits into one durable publication.
 
 mod history;
+mod group;
+pub use group::GroupStats;
 pub use history::{Change, ChangeBatch, ChangeFeed, ConflictKind, Dependency, DependencyKind, HistoryStats};
 
 use calamus_mvcc::{Pin, PinRegistry};
@@ -34,6 +36,8 @@ struct State {
 #[derive(Clone, Default)]
 pub struct Database {
     state: Arc<Mutex<State>>,
+    queue: Arc<group::Coordinator>,
+    durable: bool,
 }
 
 #[derive(Debug)]
@@ -43,6 +47,7 @@ pub enum TxnError {
     Poisoned,
     InvalidRange,
     FutureGeneration,
+    GroupPublication { uncertain: bool, detail: String },
     Tree(TreeError),
 }
 
@@ -62,10 +67,12 @@ pub struct Transaction {
 impl Database {
     /// Attach an exclusively owned tree; durable trees publish before commit returns.
     pub fn from_tree(tree: Tree) -> Result<Self, TxnError> {
-        let generation = tree.durable_generation()?.unwrap_or(Generation(0));
+        let durable = tree.durable_generation()?;
+        let generation = durable.unwrap_or(Generation(0));
+        let history = History::restore_feed(generation, &tree.durable_feed()?)?;
         Ok(Self { state: Arc::new(Mutex::new(State {
-            current: Snapshot { generation, tree }, history: History::new(generation), pins: PinRegistry::default(),
-        })) })
+            current: Snapshot { generation, tree }, history, pins: PinRegistry::default(),
+        })), queue: Arc::new(group::Coordinator::default()), durable: durable.is_some() })
     }
 
     pub fn create_file(path: impl AsRef<std::path::Path>) -> Result<Self, TxnError> {
@@ -111,8 +118,7 @@ impl Database {
         Ok(state.history.dependencies())
     }
 
-    /// Volatile, bounded logical change feed. Reopening requires a reset for
-    /// older consumers; changes are returned only after successful publication.
+    /// Bounded logical change feed, persisted with durable database roots.
     pub fn changes_since(&self, after: Generation) -> Result<ChangeFeed, TxnError> {
         let state = self.state.lock().map_err(|_| TxnError::Poisoned)?;
         state.current.tree.ensure_usable()?;
@@ -187,41 +193,15 @@ impl Transaction {
     pub fn commit(self) -> Result<Generation, TxnError> {
         let Self { db, snapshot, pin, reads, writes } = self;
         let base = snapshot.generation;
-        let mut state = db.state.lock().map_err(|_| TxnError::Poisoned)?;
-        state.current.tree.ensure_usable()?;
         if writes.is_empty() {
+            let mut state = db.state.lock().map_err(|_| TxnError::Poisoned)?;
+            state.current.tree.ensure_usable()?;
             drop(pin);
             state.prune();
             return Ok(base);
         }
         let reads = reads.into_inner().map_err(|_| TxnError::Poisoned)?;
-        let current = state.current.generation;
-        if let Some((kind, key)) = state.history.conflict(base, &reads, &writes) {
-            drop(pin);
-            state.prune();
-            return Err(TxnError::Conflict { base, current, kind, key });
-        }
-        let generation = current.next().ok_or(TxnError::GenerationExhausted)?;
-        // Reclamation before materialization cannot turn a successful commit
-        // into an apparent failure. This is periodic, not a latency bound.
-        if generation.0.is_multiple_of(64) { state.current.tree.reclaim()?; }
-        let mut tree = state.current.tree.clone();
-        let mut changes = Vec::with_capacity(writes.len());
-        for (key, value) in &writes {
-            let before = match value {
-                Some(value) => tree.insert(key.clone(), value.clone())?,
-                None => tree.remove(key)?,
-            };
-            if before.as_ref() != value.as_ref() {
-                changes.push(Change { key: key.clone(), before, after: value.clone() });
-            }
-        }
-        if tree.durable_generation()?.is_some() { tree.publish(generation)?; }
-        state.current = Snapshot { generation, tree };
-        state.history.record(generation, reads, writes.into_keys().collect(), changes);
-        drop(pin);
-        state.prune();
-        Ok(generation)
+        db.submit(group::Pending { base, pin, reads, writes })
     }
 }
 
