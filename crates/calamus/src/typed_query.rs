@@ -33,19 +33,35 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
                     if plan.spec.predicate.matches(&r){rows.push((k[prefix.len()..].to_vec(),r));}
                 }
             }
-            IndexAccess::Range{lower,upper,..}=>{
-                if upper.as_ref().is_some_and(|u|u<=lower){return Ok(Vec::new())}
-                for (_,id) in tx.range_bounded(Some(lower),upper.as_deref(),plan.spec.max_rows)?{
+            access=>{
+                for id in index_ids(tx,access,plan.spec.max_rows)?{
                     let r=self.get(tx,&id)?.ok_or(ManagedError::Corrupt)?;
                     if plan.spec.predicate.matches(&r){rows.push((id,r));}
                 }
             }
         }
-        if !plan.spec.order.is_empty(){rows.sort_by(|(a,x),(b,y)|{
+        let cmp=|(a,x): &(Vec<u8>,R),(b,y): &(Vec<u8>,R)|{
             for o in &plan.spec.order{let cmp=x.field(&o.field).cmp(&y.field(&o.field));let cmp=if o.descending{cmp.reverse()}else{cmp};if !cmp.is_eq(){return cmp}}
             a.cmp(b)
-        });}else{rows.sort_by(|(a,_),(b,_)|a.cmp(b));}
-        if limit{rows.truncate(plan.spec.limit.unwrap_or(usize::MAX));}
+        };
+        if limit && let Some(n)=plan.spec.limit && n<rows.len(){rows.select_nth_unstable_by(n,cmp);rows.truncate(n);}
+        rows.sort_by(cmp);
         Ok(rows)
+    }
+}
+
+fn index_ids(tx:&Transaction,access:&IndexAccess,budget:usize)->Result<BTreeSet<Vec<u8>>,crate::TxnError>{
+    match access{
+        IndexAccess::Range{lower,upper,..}=>{
+            if upper.as_ref().is_some_and(|u|u<=lower){return Ok(BTreeSet::new())}
+            Ok(tx.range_bounded(Some(lower),upper.as_deref(),budget)?.into_iter().map(|(_,id)|id).collect())
+        }
+        IndexAccess::Intersection(parts)=>{
+            let mut sets=parts.iter();let Some(first)=sets.next() else{return Ok(BTreeSet::new())};
+            let mut ids=index_ids(tx,first,budget)?;
+            for part in sets{let next=index_ids(tx,part,budget)?;ids.retain(|id|next.contains(id));}
+            Ok(ids)
+        }
+        IndexAccess::Scan=>Err(crate::TxnError::InvalidRange),
     }
 }

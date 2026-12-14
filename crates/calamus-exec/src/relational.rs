@@ -45,3 +45,17 @@ pub fn aggregate(rows:&Relation,group:&[usize],ops:&[Aggregate],budget:usize)->R
         };key.push(value);}push(&mut out,key,budget)?;
     }Ok(out)
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn joins_agree_and_aggregation_is_checked(){
+        let left=vec![vec![Scalar::I64(1)],vec![Scalar::I64(2)],vec![Scalar::I64(2)]];
+        let right=vec![vec![Scalar::I64(2),Scalar::String("x".into())],vec![Scalar::I64(1),Scalar::String("y".into())]];
+        let mut expected=join(&left,&right,0,0,JoinKind::Hash,8).unwrap();expected.sort();
+        for kind in [JoinKind::Merge,JoinKind::Index]{let mut actual=join(&left,&right,0,0,kind,8).unwrap();actual.sort();assert_eq!(actual,expected);}
+        assert_eq!(aggregate(&left,&[0],&[Aggregate::Count,Aggregate::SumI64(0)],8).unwrap(),vec![vec![Scalar::I64(1),Scalar::U64(1),Scalar::I64(1)],vec![Scalar::I64(2),Scalar::U64(2),Scalar::I64(4)]]);
+        assert_eq!(join(&left,&right,0,0,JoinKind::Hash,2),Err(RelError::Budget));
+    }
+}

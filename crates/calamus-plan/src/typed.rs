@@ -19,7 +19,7 @@ impl<R:Record> TypedQuery<R>{
     pub fn spec(&self)->&QuerySpec{&self.spec}
 }
 #[derive(Clone,Debug,Eq,PartialEq)]
-pub enum IndexAccess{Scan,Range{index:String,lower:Vec<u8>,upper:Option<Vec<u8>>}}
+pub enum IndexAccess{Scan,Range{index:String,lower:Vec<u8>,upper:Option<Vec<u8>>},Intersection(Vec<IndexAccess>)}
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct TypedPlan{pub spec:QuerySpec,pub access:IndexAccess,pub ordered:bool}
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
@@ -33,6 +33,7 @@ pub fn plan_typed(d:&Descriptor,spec:&QuerySpec)->Result<TypedPlan,PlanError>{
     if !spec.predicate.validate(&d.schema)||spec.order.iter().any(|o|!exists(&o.field))||spec.projection.iter().any(|f|!exists(f)){return Err(PlanError::InvalidField)}
     let mut comparisons=Vec::new();conjunction(&spec.predicate,&mut comparisons);
     let mut best=(0usize,IndexAccess::Scan,false);
+    let mut selective=Vec::new();
     for index in &d.schema.indexes{
         let mut prefix=d.index_prefix(&index.name);let mut equal=0;
         for field in &index.fields{
@@ -53,7 +54,10 @@ pub fn plan_typed(d:&Descriptor,spec:&QuerySpec)->Result<TypedPlan,PlanError>{
         }
         let ordered=!spec.order.is_empty()&&spec.order.iter().enumerate().all(|(i,o)|!o.descending&&index.fields.get(equal+i)==Some(&o.field));
         let score=equal*4+usize::from(range)*2+usize::from(ordered);
-        if score>best.0{best=(score,IndexAccess::Range{index:index.name.clone(),lower,upper},ordered);}
+        let access=IndexAccess::Range{index:index.name.clone(),lower,upper};
+        if score>=2{selective.push(access.clone());}
+        if score>best.0{best=(score,access,ordered);}
     }
+    if selective.len()>1 && spec.order.is_empty(){best.1=IndexAccess::Intersection(selective);best.2=false;}
     Ok(TypedPlan{spec:spec.clone(),access:best.1,ordered:best.2})
 }

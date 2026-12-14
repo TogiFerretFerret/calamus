@@ -27,8 +27,24 @@ impl Subscription{
         let snapshot=self.db.snapshot()?;
         let to=snapshot.generation();if to==self.generation{return Ok(None)}
         // A retention gap is conservative: provide a complete replacement.
-        let reset=matches!(self.db.changes_since(self.generation)?,ChangeFeed::ResetRequired{..});
-        let rows=execute(&snapshot,&self.plan).map_err(TxnError::from)?;
+        let feed=self.db.changes_since(self.generation)?;
+        let reset=matches!(&feed,ChangeFeed::ResetRequired{..});
+        // Unbounded raw predicates are maintained incrementally. Limited
+        // queries reexecute because an unseen row may enter the top-k window.
+        let rows=match feed{
+            ChangeFeed::Batches(batches) if self.plan.query().limit.is_none()=>{
+                let mut rows:std::collections::BTreeMap<_,_>=self.rows.iter().cloned().collect();
+                for batch in batches.into_iter().filter(|b|b.generation<=to){
+                    for change in batch.changes{
+                        if let Some(value)=change.after.filter(|v|self.plan.query().predicate.matches(&change.key,v)){
+                            rows.insert(change.key,value);
+                        }else{rows.remove(&change.key);}
+                    }
+                }
+                rows.into_iter().collect()
+            }
+            _=>execute(&snapshot,&self.plan).map_err(TxnError::from)?,
+        };
         let from=self.generation;let changes=diff(&self.rows,&rows);self.rows=rows;self.generation=to;
         Ok(Some(if reset{QueryEvent::ResetRequired{generation:to,rows:self.rows.clone()}}else{QueryEvent::Delta(Delta{from,to,changes})}))
     }

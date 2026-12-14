@@ -50,3 +50,18 @@ fn typed_composite_range_projection_and_budget(){
     assert_eq!(c.project(&tx,&q).unwrap(),vec![vec![Scalar::Bool(true)],vec![Scalar::Bool(false)]]);
     assert!(c.query(&tx,&TypedQuery::new().max_rows(2)).is_err());
 }
+
+#[test]
+fn typed_push_projection_suppresses_irrelevant_fields_and_tracks_delivery(){
+    use calamus::{TypedSubscription,TypedEvent,Generation,plan::TypedQuery};
+    let db=Database::default();let mut tx=db.begin().unwrap();
+    let c=ManagedCollection::create(&mut tx,"items","item-v1",ItemCodec,vec![unique()]).unwrap();
+    c.put(&mut tx,b"a",&Item{due:1,course:"math".into(),done:false}).unwrap();tx.commit().unwrap();
+    let mut sub=TypedSubscription::subscribe(db.clone(),c,TypedQuery::new().select(Item::field_due())).unwrap();
+    assert!(matches!(sub.recv().unwrap(),TypedEvent::Snapshot{generation:Generation(1),..}));
+    let mut tx=db.begin().unwrap();let c=ManagedCollection::open(&tx,"items","item-v1",ItemCodec).unwrap();
+    c.put(&mut tx,b"a",&Item{due:1,course:"math".into(),done:true}).unwrap();tx.commit().unwrap();
+    assert!(sub.try_next().unwrap().is_none());
+    let mut tx=db.begin().unwrap();c.put(&mut tx,b"a",&Item{due:2,course:"math".into(),done:true}).unwrap();tx.commit().unwrap();
+    assert_eq!(sub.recv().unwrap(),TypedEvent::Replacement{from:Generation(1),to:Generation(3),rows:vec![vec![Scalar::I64(2)]]});
+}

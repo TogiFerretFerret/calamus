@@ -26,7 +26,7 @@ let rows = execute(&db.snapshot().unwrap(), &query).unwrap();
 assert_eq!(rows.len(), 1);
 ```
 
-The tree uses immutable encoded pages and commit-order serializable optimistic transaction validation. Old snapshots retain their root page IDs. The pager uses a bounded CLOCK cache, nodes use compressed slot directories, and large values use overflow pages. Budgeted incremental reclamation and explicit full sweeps protect live snapshots and both recovery roots. Independent stale writers rebase and commit; newer changes to read points, predicates or written keys cause conflicts. An opt-in experimental MVSG scheduler is available; OCC remains the default. File commits use adaptive group publication and persist the bounded logical change feed. Live queries poll snapshots and produce row deltas. Schema and catalog metadata are not durably stored or enforced by the reference transaction engine.
+The tree uses immutable encoded pages and commit-order serializable optimistic transaction validation. Old snapshots retain their root page IDs. The pager uses a bounded CLOCK cache, nodes use compressed slot directories, and large values use overflow pages. Budgeted incremental reclamation and explicit full sweeps protect live snapshots and both recovery roots. Independent stale writers rebase and commit; newer changes to read points, predicates or written keys cause conflicts. An opt-in experimental MVSG scheduler is available; OCC remains the default. File commits use adaptive group publication and persist the bounded logical change feed. Managed collections persist versioned catalog descriptors and transactional composite/unique indexes. Typed queries use index ranges, intersection, projection, ordering and limits. Commit-driven subscriptions provide bounded invalidations and coherent result events. The raw key API and legacy collection handles remain available.
 
 For file-backed transactions:
 
@@ -42,7 +42,7 @@ assert_eq!(db.snapshot().unwrap().tree().get(b"key").unwrap(), Some(vec![42; 10_
 
 File devices hold exclusive advisory OS locks; other programs must honor them. Unix creation also syncs the parent directory. Windows requests write-through creation and attempts a directory flush; namespace durability is not guaranteed on all filesystems. The default page size is 4096 bytes. Reclaim explicitly with `db.reclaim()`; incremental collection runs with a 32-work-unit budget per dirty group. The SB02 format is incompatible with SB01 and earlier experimental tree checkpoints.
 
-See [crate boundaries](docs/crates.md), [architecture](docs/rfcs/0001-architecture.md) and [current semantics](docs/reference.md), and [RFC implementation status](docs/rfc-status.md).
+See the [typed database guide](docs/typed.md), [RFC index](docs/rfcs/README.md), [crate boundaries](docs/crates.md), [architecture](docs/rfcs/0001-architecture.md) and [current semantics](docs/reference.md), and [RFC implementation status](docs/rfc-status.md).
 
 ## Development
 

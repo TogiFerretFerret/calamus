@@ -2,7 +2,7 @@
 
 Hawk² Engineering · RFC 0001 · Implementation companion · Draft
 
-This is a condensed implementation baseline, not the full architecture RFC or a finalized format specification.
+This is the architecture baseline for the pre-alpha engine. Normative draft subsystem contracts are indexed in [the RFC directory](README.md). No stable format or API promise is made.
 
 ## Goals
 
@@ -13,9 +13,9 @@ Provisional performance goals: indexed query latency below 3 ms warm-cache p99 f
 ## Architecture
 
 - Storage: positional I/O, checksummed pages, generation-aware allocation, immutable committed copy-on-write B+ trees.
-- Transactions: MVCC snapshots, private logical overlays, predicate tracking, coordinated commit validation and durable root publication. Compare serializable OCC against explicit multiversion serialization-graph tracking. Strict serializability remains a design decision.
-- Recovery: proposed shadow paging and alternating superblocks. Reclamation must preserve active snapshots and recovery-selectable roots. Flush ordering and crash semantics require a dedicated RFC.
-- Schema and query: typed record metadata, ordered composite indexes, codec-independent records, expression IR, logical and physical plans, index-aware execution.
+- Transactions: MVCC snapshots, private logical overlays, predicate tracking, coordinated commit validation and durable root publication. Compare serializable OCC against explicit multiversion serialization-graph tracking. Default commit-order OCC targets strict serializability under complete read tracking; experimental MVSG is opt-in.
+- Recovery: shadow paging and alternating SB02 superblocks. Reclamation must preserve active snapshots and recovery-selectable roots. Flush ordering and crash semantics are specified in RFC 0007.
+- Schema and query: CAT1 durable catalog and logical namespaces, codec-independent records, typed fields, transactional composite indexes, predicate IR and rule-based physical range plans.
 - Reactivity: atomic subscription registration with the initial snapshot, committed-change dependency invalidation, bounded queues and reset signaling. Dependency graph is separate from the transaction serialization graph.
 - Talon integration: atomic imports/checkpoints and local edits/outbox records. Authorization and sync policies belong to Talon.
 
@@ -31,7 +31,7 @@ Future crate boundaries: alloc, pager, tree, mvcc, graph, txn, catalog, schema, 
 
 ## Explicitly provisional decisions
 
-The initial page envelope and primitive key encodings are experiments. No persisted-format compatibility is promised. MIT licensing is accepted. The public database API and disk format remain unstable. Baseline durable publication, recovery, fine-grained commit-order OCC, experimental MVSG, grouped publication, persistent feeds and root-aware incremental extent reclamation are implemented; production crash safety and concurrency still require verification. See ../rfc-status.md.
+The page envelope, key encodings, catalog and auxiliary metadata have explicit draft formats. No persisted-format compatibility is promised. MIT licensing is accepted. The public database API and disk format remain unstable. Baseline durable publication, recovery, fine-grained commit-order OCC, experimental MVSG, grouped publication, persistent feeds and root-aware incremental extent reclamation are implemented; managed collections, typed queries and commit-driven subscriptions are implemented at baseline; production crash safety, concurrency and performance still require verification. See ../rfc-status.md.
 
 ## Verification
 

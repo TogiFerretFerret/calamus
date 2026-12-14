@@ -16,15 +16,15 @@ All dependencies below are internal and provisional. No core crate depends on Ta
 | `calamus-mvcc` | `calamus-types` |
 | `calamus-graph` | None |
 | `calamus-txn` | `calamus-types`, `calamus-mvcc`, `calamus-graph`, `calamus-tree`, `calamus-key` |
-| `calamus-catalog` | `calamus-types`, `calamus-tree` |
+| `calamus-catalog` | `calamus-types`, `calamus-tree`, `calamus-schema`, `calamus-txn`, `calamus-key` |
 | `calamus-schema` | `calamus-types`, `calamus-key`, `calamus-codec` |
 | `calamus-codec` | None |
 | `calamus-expr` | `calamus-schema` |
-| `calamus-plan` | `calamus-expr`, `calamus-catalog`, `calamus-schema` |
-| `calamus-exec` | `calamus-plan`, `calamus-txn`, `calamus-tree` |
+| `calamus-plan` | `calamus-expr`, `calamus-catalog`, `calamus-schema`, `calamus-key` |
+| `calamus-exec` | `calamus-plan`, `calamus-txn`, `calamus-tree`, `calamus-schema` |
 | `calamus-reactive` | `calamus-types`, `calamus-exec`, `calamus-txn`, `calamus-graph`, `calamus-plan` |
 | `calamus-derive` | None |
 | `calamus-proto` | `calamus-codec` |
 | `calamus-cli` | `calamus` |
 
-The derive supports non-generic structs with name-only metadata. The Protobuf adapter implements basic schema-less wire types. The facade integrates the volatile reference database and exports the experimental storage layers.
+The derive provides named scalar field descriptors for non-generic structs. Protobuf supports basic wire types and an explicit generated-message adapter. The facade combines managed collection, typed execution and subscription APIs with the persistent storage layers. Loom is dev-only.
