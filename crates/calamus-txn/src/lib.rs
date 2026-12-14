@@ -157,9 +157,7 @@ impl State {
     fn prune(&mut self) {
         let cutoff = self.pins.oldest().unwrap_or(self.current.generation);
         self.history.prune(cutoff);
-        if self.pins.oldest().is_none() && let Some(scheduler) = &mut self.scheduler {
-            *scheduler = mvsg::Scheduler::default();
-        }
+        if let Some(scheduler)=&mut self.scheduler { scheduler.compact(cutoff); }
     }
 }
 

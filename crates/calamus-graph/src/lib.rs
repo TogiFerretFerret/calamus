@@ -136,6 +136,20 @@ impl<N: Ord + Copy> IncrementalDag<N> {
         }
         Ok(())
     }
+    /// Remove a predecessor-closed subset of eligible vertices. No retained
+    /// vertex can reach a removed vertex, so a future edge pointing only
+    /// out of removed vertices cannot close a cycle through this subset.
+    pub fn prune_sources(&mut self,eligible:impl Fn(N)->bool)->BTreeSet<N>{
+        let mut indegree:BTreeMap<N,usize>=self.graph.edges.keys().map(|&n|(n,0)).collect();
+        for targets in self.graph.edges.values(){for target in targets{*indegree.get_mut(target).unwrap()+=1;}}
+        let mut ready:BTreeSet<N>=indegree.iter().filter_map(|(&n,&d)|(d==0&&eligible(n)).then_some(n)).collect();
+        let mut removed=BTreeSet::new();
+        while let Some(node)=ready.pop_first(){
+            removed.insert(node);
+            for target in self.graph.edges.remove(&node).unwrap(){let d=indegree.get_mut(&target).unwrap();*d-=1;if *d==0&&eligible(target){ready.insert(target);}}
+        }
+        removed
+    }
     pub fn order(&self) -> Vec<N> { self.graph.topological_order().expect("DAG invariant") }
     pub fn reachable(&self, from: N, to: N) -> bool { self.graph.reachable(from,to) }
 }
@@ -152,5 +166,33 @@ mod incremental_tests {
         assert_eq!(g.order(), vec![2,1]);
         g.insert(3, [(3,2)]).unwrap();
         assert!(g.reachable(3,1));
+    }
+}
+
+#[cfg(test)]
+mod pruning_models{
+    use super::*;
+    // Exhaust all DAGs with a fixed topological order on four vertices,
+    // eligibility masks and possible edges for a future vertex. Eligible
+    // vertices may receive no incoming edges from that future vertex.
+    // The pruned graph must agree with the original on cyclic admission.
+    #[test]
+    fn source_compaction_preserves_cycle_admission(){
+        let pairs=[(0,1),(0,2),(0,3),(1,2),(1,3),(2,3)];
+        for mask in 0..64u32{
+            let mut graph=IncrementalDag::default();
+            for n in 0..4{graph.insert(n,pairs.iter().enumerate().filter_map(|(i,&(a,b))|(b==n&&mask&(1<<i)!=0).then_some((a,b)))).unwrap();}
+            for eligible in 0..16u32{
+                let mut compact=graph.clone();let removed=compact.prune_sources(|n|eligible&(1<<n)!=0);
+                for incoming in 0..16u32{
+                    for outgoing in 0..16u32{
+                        if outgoing&eligible!=0{continue}
+                        let edges=(0..4).flat_map(|n|[(incoming&(1<<n)!=0).then_some((n,4)),(outgoing&(1<<n)!=0).then_some((4,n))]).flatten().collect::<Vec<_>>();
+                        let mut full=graph.clone();let mut reduced=compact.clone();
+                        assert_eq!(full.insert(4,edges.iter().copied()).is_ok(),reduced.insert(4,edges.iter().copied().filter(|(a,b)|!removed.contains(a)&&!removed.contains(b))).is_ok());
+                    }
+                }
+            }
+        }
     }
 }

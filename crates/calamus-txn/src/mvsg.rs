@@ -1,6 +1,6 @@
 //! Experimental conservative multiversion conflict scheduler. Real-time edges
 //! are included; every accepted transaction is a graph vertex, including
-//! read-only transactions. All graph history is retained until quiescence.
+//! read-only transactions. A predecessor-closed set of visible vertices can be compacted.
 use crate::{Generation, Key, ReadSet, Value};
 use calamus_graph::IncrementalDag;
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,6 +51,14 @@ impl Scheduler {
         self.graph.insert(id, edges)?;
         self.records.push(Record { id, end, committed, reads: reads.clone(), writes: writes.keys().cloned().collect() });
         Ok(())
+    }
+    pub fn compact(&mut self,oldest:Generation)->usize{
+        // Any future candidate's snapshot is at least oldest. A visible
+        // writer or a read-only vertex can only have outgoing edges to
+        // such a candidate. Remove only a predecessor-closed subset.
+        let eligible:BTreeSet<_>=self.records.iter().filter(|r|r.committed.is_none_or(|g|g<=oldest)).map(|r|r.id).collect();
+        let removed=self.graph.prune_sources(|id|eligible.contains(&id));
+        self.records.retain(|r|!removed.contains(&r.id));removed.len()
     }
     pub fn order(&self) -> Vec<u64> { self.graph.order() }
 }

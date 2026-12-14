@@ -301,3 +301,17 @@ fn exhaustive_three_writer_mvsg_histories_have_serial_witness() {
         }
     }
 }
+
+#[test]
+fn mvsg_compacts_visible_prefix_with_active_newer_snapshot(){
+    let db=graph_db();
+    let anchor=db.begin().unwrap();
+    put(&db,b"a",b"1");put(&db,b"b",b"2");
+    let newer=db.begin().unwrap();
+    assert_eq!(db.experimental_order().unwrap().unwrap().len(),2);
+    anchor.abort();
+    db.history_stats().unwrap();
+    assert!(db.experimental_order().unwrap().unwrap().is_empty());
+    assert_eq!(newer.get(b"a").unwrap(),Some(b"1".to_vec()));
+    newer.commit().unwrap();
+}
