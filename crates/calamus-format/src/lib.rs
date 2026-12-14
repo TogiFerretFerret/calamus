@@ -1,0 +1,122 @@
+//! Experimental page envelope, not a finalized database file format.
+//!
+//! Layout: magic (4), version (2), kind (2), page id (8), generation (8),
+//! payload length (4), CRC32C (4), payload and zero padding.
+//! All header integers are little-endian. CRC covers the entire page with
+//! the checksum field treated as zero.
+
+use calamus_types::{Generation, PageId};
+
+pub const HEADER_LEN: usize = 32;
+pub const DEFAULT_PAGE_SIZE: usize = 4096;
+const MAGIC: &[u8; 4] = b"CLMS";
+const VERSION: u16 = 0;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Header {
+    pub kind: u16,
+    pub id: PageId,
+    pub generation: Generation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageError {
+    Size,
+    Magic,
+    Version,
+    Checksum,
+    Length,
+    Padding,
+}
+
+fn checksum(page: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for (i, &byte) in page.iter().enumerate() {
+        crc ^= u32::from(if (28..32).contains(&i) { 0 } else { byte });
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0x82f6_3b78 & mask);
+        }
+    }
+    !crc
+}
+
+pub fn encode(page: &mut [u8], header: Header, payload: &[u8]) -> Result<(), PageError> {
+    if page.len() < HEADER_LEN {
+        return Err(PageError::Size);
+    }
+    if payload.len() > page.len() - HEADER_LEN {
+        return Err(PageError::Length);
+    }
+    let len = u32::try_from(payload.len()).map_err(|_| PageError::Length)?;
+    page.fill(0);
+    page[..4].copy_from_slice(MAGIC);
+    page[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    page[6..8].copy_from_slice(&header.kind.to_le_bytes());
+    page[8..16].copy_from_slice(&header.id.0.to_le_bytes());
+    page[16..24].copy_from_slice(&header.generation.0.to_le_bytes());
+    page[24..28].copy_from_slice(&len.to_le_bytes());
+    page[HEADER_LEN..HEADER_LEN + payload.len()].copy_from_slice(payload);
+    let crc = checksum(page);
+    page[28..32].copy_from_slice(&crc.to_le_bytes());
+    Ok(())
+}
+
+pub fn decode(page: &[u8]) -> Result<(Header, &[u8]), PageError> {
+    if page.len() < HEADER_LEN {
+        return Err(PageError::Size);
+    }
+    if &page[..4] != MAGIC {
+        return Err(PageError::Magic);
+    }
+    if u16::from_le_bytes([page[4], page[5]]) != VERSION {
+        return Err(PageError::Version);
+    }
+    let stored = u32::from_le_bytes(page[28..32].try_into().unwrap());
+    if stored != checksum(page) {
+        return Err(PageError::Checksum);
+    }
+    let len = u32::from_le_bytes(page[24..28].try_into().unwrap()) as usize;
+    let end = HEADER_LEN.checked_add(len).ok_or(PageError::Length)?;
+    if end > page.len() {
+        return Err(PageError::Length);
+    }
+    if page[end..].iter().any(|&byte| byte != 0) {
+        return Err(PageError::Padding);
+    }
+    Ok((
+        Header {
+            kind: u16::from_le_bytes([page[6], page[7]]),
+            id: PageId(u64::from_le_bytes(page[8..16].try_into().unwrap())),
+            generation: Generation(u64::from_le_bytes(page[16..24].try_into().unwrap())),
+        },
+        &page[HEADER_LEN..end],
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc32c_reference_vector() {
+        assert_eq!(checksum(b"123456789"), 0xe306_9283);
+    }
+
+    #[test]
+    fn roundtrip_and_corruption() {
+        let header = Header { kind: 1, id: PageId(17), generation: Generation(3) };
+        let mut page = [0; DEFAULT_PAGE_SIZE];
+        encode(&mut page, header, b"calamus").unwrap();
+        assert_eq!(decode(&page), Ok((header, b"calamus".as_slice())));
+        page[HEADER_LEN] ^= 1;
+        assert_eq!(decode(&page), Err(PageError::Checksum));
+    }
+
+    #[test]
+    fn rejects_short_and_oversized() {
+        let header = Header { kind: 0, id: PageId(0), generation: Generation(0) };
+        assert_eq!(decode(&[0; 31]), Err(PageError::Size));
+        assert_eq!(encode(&mut [0; 32], header, b"x"), Err(PageError::Length));
+    }
+}
