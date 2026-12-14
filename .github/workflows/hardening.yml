@@ -1,0 +1,34 @@
+name: Hardening
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'fuzz/**'
+      - 'verification/**'
+      - '.github/workflows/hardening.yml'
+permissions:
+  contents: read
+jobs:
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --component miri
+      - run: cargo +nightly miri setup
+      - run: cargo +nightly miri test -p calamus-key -p calamus-format -p calamus-schema -p calamus-codec
+      - run: cargo +nightly miri test -p calamus-tree --lib sorted_bulk_load_is_compact_and_snapshot_safe
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo +nightly fuzz run formats -- -max_total_time=20 -max_len=16384
+      - run: cargo +nightly fuzz run tree_pages -- -max_total_time=20 -max_len=224
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 verification/occ_model.py
