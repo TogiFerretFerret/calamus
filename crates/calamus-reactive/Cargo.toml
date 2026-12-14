@@ -14,3 +14,4 @@ calamus-types.workspace = true
 calamus-exec.workspace = true
 calamus-txn.workspace = true
 calamus-graph.workspace = true
+calamus-plan.workspace = true

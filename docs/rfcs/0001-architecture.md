@@ -27,7 +27,7 @@ Provisional performance goals: indexed query latency below 3 ms warm-cache p99 f
 4. Typed collections and query execution.
 5. Reactive queries, Talon integration, benchmarking and hardening.
 
-Future crate boundaries: alloc, pager, tree, mvcc, graph, txn, catalog, schema, codec, expr, plan, exec, reactive, derive, proto and cli. All 21 crates are bootstrapped; unimplemented crates expose no stable API.
+Future crate boundaries: alloc, pager, tree, mvcc, graph, txn, catalog, schema, codec, expr, plan, exec, reactive, derive, proto and cli. All 21 crates have baseline implementations; none expose a stable API.
 
 ## Explicitly provisional decisions
 

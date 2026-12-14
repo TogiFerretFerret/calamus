@@ -6,17 +6,36 @@ Calamus targets local-first applications, with Talon as its first intended consu
 
 ## Status
 
-Pre-alpha; not a usable database yet. Do not store irreplaceable data. Formats and APIs are unstable, and performance targets are unmeasured.
+Pre-alpha. All 21 crates contain basic implementations. The public reference database is **in-memory only**; the page device and experimental pager are not connected to transaction commits. Do not use for irreplaceable data. APIs and formats are unstable; performance targets are unmeasured.
 
-The 21-crate workspace is bootstrapped. See [crate boundaries](docs/crates.md) and [architecture](docs/rfcs/0001-architecture.md).
+## Quick start
 
-Implemented foundations: identifiers, ordered key primitives, experimental page envelopes, page devices, extent allocation, snapshot pins, directed graph primitives and a provisional pager. Higher-level database crates are scaffolds.
+```rust
+use calamus::{Database, plan::{Expr, Query, plan}, exec::execute};
+
+let db = Database::default();
+let mut tx = db.begin().unwrap();
+tx.put(b"assignment/1".to_vec(), b"Math homework".to_vec());
+tx.commit().unwrap();
+
+let query = plan(Query {
+    predicate: Expr::KeyPrefix(b"assignment/".to_vec()),
+    limit: Some(10),
+});
+let rows = execute(&db.snapshot().unwrap(), &query);
+assert_eq!(rows.len(), 1);
+```
+
+The reference implementation uses an Arc-backed ordered map and coarse optimistic transaction validation. Concurrent writes from stale generations are rejected even when disjoint. Live queries poll snapshots and produce row deltas. Schema and catalog metadata are not durably stored or enforced by the reference transaction engine.
+
+See [crate boundaries](docs/crates.md), [architecture](docs/rfcs/0001-architecture.md) and [reference semantics](docs/reference.md).
 
 ## Development
 
-Rust edition 2024; no external dependencies yet.
+Rust edition 2024; no external dependencies.
 
 ```sh
+cargo run -p calamus-cli -- demo
 cargo test --workspace
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings

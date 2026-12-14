@@ -1,4 +1,10 @@
-//! Calamus experimental storage primitives. No database API yet.
+//! Experimental Calamus reference database and storage primitives.
+//! The database is volatile; durable storage is not connected yet.
+
+extern crate self as calamus;
+
+mod collection;
+pub use collection::Collection;
 
 pub use calamus_alloc as alloc;
 pub use calamus_format as format;
@@ -8,6 +14,18 @@ pub use calamus_pager as pager;
 pub use calamus_io as io;
 pub use calamus_key as key;
 pub use calamus_types::{Generation, PageId};
+pub use calamus_catalog as catalog;
+pub use calamus_codec as codec;
+pub use calamus_derive::CalamusRecord;
+pub use calamus_exec as exec;
+pub use calamus_expr as expr;
+pub use calamus_plan as plan;
+pub use calamus_proto as proto;
+pub use calamus_reactive as reactive;
+pub use calamus_schema as schema;
+pub use calamus_tree as tree;
+pub use calamus_txn as txn;
+pub use txn::{Database, Transaction, TxnError};
 
 #[cfg(test)]
 mod tests {
