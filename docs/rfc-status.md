@@ -7,8 +7,8 @@ Status refers to implementation coverage, not certification or measured performa
 | Pure Rust, embedded, MIT | Implemented, 21 crates, no external dependencies | Publishing, API stability |
 | Storage tree | COW B+ tree, encoded slots, front-coded keys, overflow values, snapshot cursors | Strict occupancy analysis, overflow keys, page format stability, bulk build, benchmarks |
 | Pager / I/O | CRC32C, file and memory devices, bounded CLOCK cache | Native concurrent positional and batched I/O, cache contention and metrics, faster checksums, fault coverage |
-| Allocation | Root/epoch-aware mark-and-sweep, reuse, recovery rebuild | Efficient extent allocator integration, persistent free-space metadata, automatic bounded reclamation, retention metrics |
-| Durability | Alternating superblocks, two flushes, recovery, ambiguous outcome freeze | Directory durability, exclusive file locking, crash matrix, group commit, persistent change feeds, multi-root catalog |
+| Allocation | Root/epoch-aware marking, coalesced extent reuse, recovery rebuild | Persistent free-space metadata, automatic bounded reclamation, retention metrics |
+| Durability | Alternating superblocks, two flushes, bounded checkpoint validation, advisory file lock, Unix directory sync, ambiguous outcome freeze | Windows directory durability, broader crash matrix, group commit, persistent change feeds, multi-root catalog |
 | Transactions | Multi-reader snapshots, private COW roots, coarse generation OCC | Fine-grained predicate/read/write validation, MVSG or equivalent, nonconflicting concurrent writer commits, commit rebase and batching, history pruning, exhaustive histories |
 | Record schema | Name derive, schema metadata, codecs, manual collection namespaces | Transactional durable catalog, typed fields/derive, indexes and uniqueness, migrations, more scalar encodings |
 | Protobuf | Schema-less wire codec | Generated message integration, typed schema field extraction, unknown-field policy |

@@ -94,9 +94,7 @@ impl Tree {
         }
         let tree = Self::from_parts(pager, size, latest.checkpoint, Some(slots))?;
         for s in slots.iter().flatten() {
-            if tree.store.mark_root(s.checkpoint.root, &mut BTreeSet::new())? != s.checkpoint.len {
-                return Err(TreeError::Corrupt("superblock count mismatch"));
-            }
+            tree.store.mark_checkpoint(s.checkpoint, &mut BTreeSet::new())?;
         }
         // Rebuild free space from the roots instead of trusting persisted free
         // lists. Pages beyond the selected high-water mark were unpublished.
@@ -106,9 +104,16 @@ impl Tree {
 
     /// Create a fresh file (fails if the path already exists).
     pub fn create_file(path: impl AsRef<Path>) -> Result<Self, TreeError> {
-        let device = FileDevice::create_new(path, DEFAULT_PAGE_SIZE)
+        let device = FileDevice::create_new(path.as_ref(), DEFAULT_PAGE_SIZE)
             .map_err(PagerError::Io)?;
-        Self::create_durable(device)
+        let tree = Self::create_durable(device)?;
+        // On Unix persist the directory entry after the file metadata is synced.
+        #[cfg(unix)]
+        {
+            let parent = path.as_ref().parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            std::fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(PagerError::Io)?;
+        }
+        Ok(tree)
     }
 
     /// Open an existing file using the default page size.

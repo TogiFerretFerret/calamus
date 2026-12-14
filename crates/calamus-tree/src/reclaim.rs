@@ -1,4 +1,5 @@
-use crate::{Cell, Generation, Key, Node, PageId, Store, Tree, TreeError};
+use crate::{Cell, Checkpoint, Generation, Key, Node, PageId, Store, Tree, TreeError};
+use calamus_alloc::ExtentAllocator;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -8,6 +9,7 @@ pub struct ReclaimStats {
     pub protected_pages: usize,
     pub newly_free_pages: usize,
     pub free_pages: usize,
+    pub free_extents: usize,
 }
 
 type Bounds = (Key, Key, usize);
@@ -54,6 +56,19 @@ impl Store {
         let node = self.read(id)?;
         Ok(self.mark_node(id, node, &mut BTreeSet::new(), marked)?.2)
     }
+    pub(crate) fn mark_checkpoint(&self, checkpoint: Checkpoint, marked: &mut BTreeSet<PageId>) -> Result<(), TreeError> {
+        let mut pages = BTreeSet::new();
+        if self.mark_root(checkpoint.root, &mut pages)? != checkpoint.len {
+            return Err(TreeError::Corrupt("superblock count mismatch"));
+        }
+        for &id in &pages {
+            if id >= checkpoint.next_page || self.raw(id)?.0.generation >= checkpoint.next_epoch {
+                return Err(TreeError::Corrupt("page exceeds checkpoint allocation bounds"));
+            }
+        }
+        marked.extend(pages);
+        Ok(())
+    }
 }
 
 impl Tree {
@@ -81,20 +96,20 @@ impl Tree {
         }
         for checkpoint in durable_roots {
             // Validate the durable count even when another pin shares the root.
-            if self.store.mark_root(checkpoint.root, &mut marked)? != checkpoint.len {
-                return Err(TreeError::Corrupt("superblock count mismatch"));
-            }
+            self.store.mark_checkpoint(checkpoint, &mut marked)?;
         }
         let high_water = self.store.next.load(std::sync::atomic::Ordering::Acquire);
-        let free: BTreeSet<_> = (2..high_water).map(PageId).filter(|id| !marked.contains(id)).collect();
+        let free = ExtentAllocator::from_protected(PageId(2), PageId(high_water), marked.iter().copied()).map_err(TreeError::Allocation)?;
         let mut state = self.store.state.lock().map_err(|_| TreeError::Poisoned)?;
-        let newly_free_pages = free.difference(&state.free).count();
+        // Previously free extents cannot become live without allocation removing them.
+        let newly_free_pages = usize::try_from(free.available().checked_sub(state.free.available()).ok_or(TreeError::Corrupt("free extent overlaps live page"))?).map_err(|_| TreeError::AddressExhausted)?;
         let stats = ReclaimStats {
             live_roots: pins.len(),
             oldest_pin_epoch: pins.iter().map(|p| p.epoch).min(),
             protected_pages: marked.len(),
             newly_free_pages,
-            free_pages: free.len(),
+            free_pages: usize::try_from(free.available()).map_err(|_| TreeError::AddressExhausted)?,
+            free_extents: free.free_extents().count(),
         };
         state.free = free;
         Ok(stats)

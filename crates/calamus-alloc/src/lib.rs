@@ -49,6 +49,23 @@ impl ExtentAllocator {
         })
     }
 
+    /// Build the free-space complement of sorted, unique protected page IDs.
+    /// Time and memory are proportional to protected pages and free extents,
+    /// not to the address-space high-water mark.
+    pub fn from_protected(start: PageId, end: PageId, protected: impl IntoIterator<Item = PageId>) -> Result<Self, AllocError> {
+        let len = end.0.checked_sub(start.0).ok_or(AllocError::OutOfBounds)?;
+        let mut result = Self { start: start.0, end: end.0, free: BTreeMap::new(), available: len };
+        let mut cursor = start.0;
+        for id in protected {
+            if id.0 < cursor || id >= end { return Err(AllocError::OutOfBounds); }
+            if cursor < id.0 { result.free.insert(cursor, id.0); }
+            cursor = id.0 + 1;
+            result.available -= 1;
+        }
+        if cursor < end.0 { result.free.insert(cursor, end.0); }
+        Ok(result)
+    }
+
     pub fn available(&self) -> u64 {
         self.available
     }

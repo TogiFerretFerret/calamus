@@ -7,6 +7,7 @@ mod reclaim;
 pub use reclaim::ReclaimStats;
 pub use cursor::Cursor;
 
+use calamus_alloc::{AllocError, ExtentAllocator};
 use calamus_format::{DEFAULT_PAGE_SIZE, HEADER_LEN, Header};
 use calamus_io::{MemoryDevice, PageDevice};
 use calamus_pager::{Pager, PagerError};
@@ -32,6 +33,7 @@ pub enum TreeError {
     NotDurable,
     InvalidGeneration,
     NoValidSuperblock,
+    Allocation(AllocError),
 }
 
 impl From<PagerError> for TreeError {
@@ -56,7 +58,7 @@ struct RootPin {
 
 struct State {
     next_epoch: Generation,
-    free: BTreeSet<PageId>,
+    free: ExtentAllocator,
     roots: Vec<Weak<RootPin>>,
     durable: Option<[Option<Superblock>; 2]>,
     uncertain: bool,
@@ -114,8 +116,8 @@ impl Store {
             if state.uncertain { return Err(TreeError::PublicationUncertain); }
             let epoch = state.next_epoch;
             state.next_epoch = epoch.next().ok_or(TreeError::AddressExhausted)?;
-            let id = if let Some(id) = state.free.pop_first() {
-                id
+            let id = if state.free.available() != 0 {
+                state.free.allocate(1).map_err(TreeError::Allocation)?.start
             } else {
                 let next = self.next.load(Ordering::Relaxed);
                 self.next.store(next.checked_add(1).ok_or(TreeError::AddressExhausted)?, Ordering::Release);
@@ -251,7 +253,7 @@ impl Tree {
             next: AtomicU64::new(checkpoint.next_page.0),
             capacity: size - HEADER_LEN,
             gate: Mutex::new(()),
-            state: Mutex::new(State { next_epoch: checkpoint.next_epoch, free: BTreeSet::new(),
+            state: Mutex::new(State { next_epoch: checkpoint.next_epoch, free: ExtentAllocator::new(PageId(2), 0).map_err(TreeError::Allocation)?,
                 roots: Vec::new(), durable, uncertain: false }),
         });
         if let Some(id) = checkpoint.root { store.read(id)?; }

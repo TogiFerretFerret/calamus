@@ -40,13 +40,13 @@ let db = calamus::Database::open_file("calamus.db").unwrap();
 assert_eq!(db.snapshot().unwrap().tree().get(b"key").unwrap(), Some(vec![42; 10_000]));
 ```
 
-The caller must guarantee exclusive file ownership. The default page size is 4096 bytes. Reclaim explicitly with `db.reclaim()`. The current disk format is incompatible with earlier experimental tree checkpoints.
+File devices hold exclusive advisory OS locks; other programs must honor them. Unix creation also syncs the parent directory. The default page size is 4096 bytes. Reclaim explicitly with `db.reclaim()`. The current disk format is incompatible with earlier experimental tree checkpoints.
 
 See [crate boundaries](docs/crates.md), [architecture](docs/rfcs/0001-architecture.md) and [current semantics](docs/reference.md), and [RFC implementation status](docs/rfc-status.md).
 
 ## Development
 
-Rust edition 2024; no external dependencies.
+Rust edition 2024, minimum Rust 1.89; no external dependencies.
 
 ```sh
 cargo run -p calamus-cli -- demo

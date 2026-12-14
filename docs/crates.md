@@ -11,7 +11,7 @@ All dependencies below are internal and provisional. No core crate depends on Ta
 | `calamus-io` | `calamus-types` |
 | `calamus-pager` | `calamus-types`, `calamus-format`, `calamus-io`, `calamus-alloc`, `calamus-mvcc` |
 | `calamus-alloc` | `calamus-types` |
-| `calamus-tree` | `calamus-types`, `calamus-key`, `calamus-pager`, `calamus-format`, `calamus-io` |
+| `calamus-tree` | `calamus-types`, `calamus-key`, `calamus-pager`, `calamus-format`, `calamus-io`, `calamus-alloc` |
 | `calamus-key` | None |
 | `calamus-mvcc` | `calamus-types` |
 | `calamus-graph` | None |
