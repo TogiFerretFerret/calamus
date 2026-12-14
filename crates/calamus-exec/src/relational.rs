@@ -9,24 +9,27 @@ pub enum JoinKind{Hash,Merge,Index}
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum Aggregate{Count,SumI64(usize),Min(usize),Max(usize)}
 fn push(out:&mut Relation,row:Vec<Scalar>,budget:usize)->Result<(),RelError>{if out.len()>=budget{return Err(RelError::Budget)}out.push(row);Ok(())}
-pub fn join(left:&Relation,right:&Relation,l:usize,r:usize,kind:JoinKind,budget:usize)->Result<Relation,RelError>{
+pub fn join(left:&Relation,right:&Relation,l:usize,r:usize,kind:JoinKind,budget:usize)->Result<Relation,RelError>{join_budgeted(left,right,l,r,kind,budget,usize::MAX)}
+
+pub fn join_budgeted(left:&Relation,right:&Relation,l:usize,r:usize,kind:JoinKind,budget:usize,max_bytes:usize)->Result<Relation,RelError>{
     if left.len()>budget||right.len()>budget{return Err(RelError::Budget)}
     if left.iter().any(|row|row.get(l).is_none())||right.iter().any(|row|row.get(r).is_none()){return Err(RelError::InvalidColumn)}
-    let mut out=Vec::new();
+    let mut out=Vec::new();let mut bytes=0usize;
+    let mut emit=|row:Vec<Scalar>|{bytes=row.iter().fold(bytes.saturating_add(std::mem::size_of::<Vec<Scalar>>()),|n,s|n.saturating_add(s.memory_bytes()));if bytes>max_bytes{return Err(RelError::Budget)}push(&mut out,row,budget)};
     match kind{
         JoinKind::Hash=>{
             let mut index=std::collections::HashMap::<Vec<u8>,Vec<&Vec<Scalar>>>::new();
             for row in right{let mut key=Vec::new();row[r].encode(&mut key);index.entry(key).or_default().push(row);}
-            for a in left{let mut key=Vec::new();a[l].encode(&mut key);if let Some(rows)=index.get(&key){for b in rows{let mut v=a.clone();v.extend(b.iter().cloned());push(&mut out,v,budget)?;}}}
+            for a in left{let mut key=Vec::new();a[l].encode(&mut key);if let Some(rows)=index.get(&key){for b in rows{let mut v=a.clone();v.extend(b.iter().cloned());emit(v)?;}}}
         }
         JoinKind::Merge=>{
             let mut a:Vec<_>=left.iter().collect();let mut b:Vec<_>=right.iter().collect();a.sort_by(|x,y|x[l].cmp(&y[l]));b.sort_by(|x,y|x[r].cmp(&y[r]));
             let(mut i,mut j)=(0,0);
-            while i<a.len()&&j<b.len(){match a[i][l].cmp(&b[j][r]){std::cmp::Ordering::Less=>i+=1,std::cmp::Ordering::Greater=>j+=1,std::cmp::Ordering::Equal=>{let end=j+b[j..].partition_point(|row|row[r]==b[j][r]);while i<a.len()&&a[i][l]==b[j][r]{for row in &b[j..end]{let mut v=a[i].clone();v.extend(row.iter().cloned());push(&mut out,v,budget)?;}i+=1;}j=end;}}}
+            while i<a.len()&&j<b.len(){match a[i][l].cmp(&b[j][r]){std::cmp::Ordering::Less=>i+=1,std::cmp::Ordering::Greater=>j+=1,std::cmp::Ordering::Equal=>{let end=j+b[j..].partition_point(|row|row[r]==b[j][r]);while i<a.len()&&a[i][l]==b[j][r]{for row in &b[j..end]{let mut v=a[i].clone();v.extend(row.iter().cloned());emit(v)?;}i+=1;}j=end;}}}
         }
         JoinKind::Index=>{
             let mut index=BTreeMap::<&Scalar,Vec<&Vec<Scalar>>>::new();for row in right{index.entry(&row[r]).or_default().push(row);}
-            for a in left{if let Some(rows)=index.get(&a[l]){for b in rows{let mut v=a.clone();v.extend(b.iter().cloned());push(&mut out,v,budget)?;}}}
+            for a in left{if let Some(rows)=index.get(&a[l]){for b in rows{let mut v=a.clone();v.extend(b.iter().cloned());emit(v)?;}}}
         }
     }
     Ok(out)

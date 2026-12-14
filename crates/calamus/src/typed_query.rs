@@ -11,12 +11,17 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
     }
     pub fn project(&self,tx:&Transaction,q:&TypedQuery<R>)->Result<Vec<ProjectedRow>,ManagedError<C::Error>>{
         let plan=self.explain(q)?;
+        if plan.spec.order.is_empty() && !plan.spec.distinct && matches!(plan.access,IndexAccess::Scan){
+            let mut out=Vec::new();let mut bytes=0usize;
+            self.stream_project(tx,q,|row|{bytes=bytes.saturating_add(row_bytes(&row));if bytes>plan.spec.max_bytes{return Err(ManagedError::Limit)}out.push(row);Ok(true)})?;
+            return Ok(out)
+        }
         let rows=self.execute_typed(tx,&plan,false)?;
         let fields:Vec<_>=if plan.spec.projection.is_empty(){self.descriptor.schema.fields.iter().map(|f|f.name.as_str()).collect()}else{plan.spec.projection.iter().map(String::as_str).collect()};
-        let mut seen=BTreeSet::new();let mut out=Vec::new();
+        let mut seen=BTreeSet::new();let mut out=Vec::new();let mut bytes=0usize;
         for (_,r) in rows{
             let row=fields.iter().map(|f|r.field(f).ok_or(ManagedError::Schema)).collect::<Result<Vec<_>,_>>()?;
-            if !plan.spec.distinct||seen.insert(row.clone()){out.push(row);}
+            if !plan.spec.distinct||seen.insert(row.clone()){bytes=bytes.saturating_add(row_bytes(&row).saturating_mul(if plan.spec.distinct{2}else{1}));if bytes>plan.spec.max_bytes{return Err(ManagedError::Limit)}out.push(row);}
             if plan.spec.limit.is_some_and(|n|out.len()>=n){break;}
         }
         Ok(out)
@@ -24,18 +29,20 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
     fn execute_typed(&self,tx:&Transaction,plan:&TypedPlan,limit:bool)->Result<RecordRows<R>,ManagedError<C::Error>>{
         PersistentCatalog::require(tx,&self.descriptor)?;
         if plan.spec.limit==Some(0){return Ok(Vec::new())}
-        let mut rows=Vec::new();
+        let mut rows=Vec::new();let mut bytes=0usize;
         match &plan.access{
             IndexAccess::Scan=>{
                 let prefix=self.descriptor.record_prefix();
-                for (k,v) in tx.prefix_bounded(&prefix,plan.spec.max_rows)?{
+                for (k,v) in tx.range_budgeted(Some(&prefix),crate::key::prefix_end(&prefix).as_deref(),plan.spec.max_rows,plan.spec.max_bytes)?{
                     let r=self.decode(&v)?;
                     if plan.spec.predicate.matches(&r){rows.push((k[prefix.len()..].to_vec(),r));}
                 }
             }
             access=>{
-                for id in index_ids(tx,access,plan.spec.max_rows)?{
-                    let r=self.get(tx,&id)?.ok_or(ManagedError::Corrupt)?;
+                for id in index_ids(tx,access,plan.spec.max_rows,plan.spec.max_bytes)?{
+                    let raw=tx.get(&self.descriptor.record_key(&id))?.ok_or(ManagedError::Corrupt)?;
+                    bytes=bytes.saturating_add(id.len()).saturating_add(raw.len());if bytes>plan.spec.max_bytes{return Err(ManagedError::Limit)}
+                    let r=self.decode(&raw)?;
                     if plan.spec.predicate.matches(&r){rows.push((id,r));}
                 }
             }
@@ -50,16 +57,16 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
     }
 }
 
-fn index_ids(tx:&Transaction,access:&IndexAccess,budget:usize)->Result<BTreeSet<Vec<u8>>,crate::TxnError>{
+fn index_ids(tx:&Transaction,access:&IndexAccess,budget:usize,bytes:usize)->Result<BTreeSet<Vec<u8>>,crate::TxnError>{
     match access{
         IndexAccess::Range{lower,upper,..}=>{
             if upper.as_ref().is_some_and(|u|u<=lower){return Ok(BTreeSet::new())}
-            Ok(tx.range_bounded(Some(lower),upper.as_deref(),budget)?.into_iter().map(|(_,id)|id).collect())
+            Ok(tx.range_budgeted(Some(lower),upper.as_deref(),budget,bytes)?.into_iter().map(|(_,id)|id).collect())
         }
         IndexAccess::Intersection(parts)=>{
             let mut sets=parts.iter();let Some(first)=sets.next() else{return Ok(BTreeSet::new())};
-            let mut ids=index_ids(tx,first,budget)?;
-            for part in sets{let next=index_ids(tx,part,budget)?;ids.retain(|id|next.contains(id));}
+            let mut ids=index_ids(tx,first,budget,bytes)?;
+            for part in sets{let next=index_ids(tx,part,budget,bytes)?;ids.retain(|id|next.contains(id));}
             Ok(ids)
         }
         IndexAccess::Scan=>Err(crate::TxnError::InvalidRange),
@@ -91,5 +98,29 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
             }
         }
         Ok(result)
+    }
+}
+
+pub fn row_bytes(row:&[Scalar])->usize{row.iter().fold(std::mem::size_of::<ProjectedRow>(),|n,v|n.saturating_add(v.memory_bytes()))}
+impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
+    /// Streaming projection in primary-key order. Complex ordering and
+    /// distinct are explicitly rejected; callers can use project instead.
+    pub fn stream_project(&self,tx:&Transaction,q:&TypedQuery<R>,mut visit:impl FnMut(ProjectedRow)->Result<bool,ManagedError<C::Error>>)->Result<(),ManagedError<C::Error>>{
+        let plan=self.explain(q)?;
+        if !plan.spec.order.is_empty()||plan.spec.distinct{return Err(ManagedError::Schema)}
+        PersistentCatalog::require(tx,&self.descriptor)?;
+        if plan.spec.limit==Some(0){return Ok(())}
+        let prefix=self.descriptor.record_prefix();
+        let fields:Vec<_>=if plan.spec.projection.is_empty(){self.descriptor.schema.fields.iter().map(|f|f.name.as_str()).collect()}else{plan.spec.projection.iter().map(String::as_str).collect()};
+        let mut candidates=0usize;let mut emitted=0usize;
+        tx.visit_range(Some(&prefix),crate::key::prefix_end(&prefix).as_deref(),|k,v|{
+            candidates+=1;if candidates>plan.spec.max_rows||k.len().saturating_add(v.len())>plan.spec.max_bytes{return Err(ManagedError::Limit)}
+            let record=self.decode(&v)?;
+            if !plan.spec.predicate.matches(&record){return Ok(true)}
+            let row=fields.iter().map(|f|record.field(f).ok_or(ManagedError::Schema)).collect::<Result<ProjectedRow,_>>()?;
+            if row_bytes(&row)>plan.spec.max_bytes{return Err(ManagedError::Limit)}
+            emitted+=1;
+            Ok(visit(row)?&&plan.spec.limit.is_none_or(|n|emitted<n))
+        })
     }
 }

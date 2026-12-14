@@ -121,3 +121,18 @@ fn optional_nested_and_extended_scalars(){
     assert!(OptionalOuter::fields().iter().find(|f|f.name=="meta.due").unwrap().nullable);
     let mut a=Vec::new();let mut b=Vec::new();Scalar::I128(i128::MIN).encode(&mut a);Scalar::I128(0).encode(&mut b);assert!(a<b);
 }
+
+#[test]
+fn streaming_and_cross_collection_optimizer(){
+    use calamus::{plan::TypedQuery,JoinQuery,JoinStrategy,join_collections};
+    let db=Database::default();let mut tx=db.begin().unwrap();
+    let a=ManagedCollection::create(&mut tx,"a","item-v1",ItemCodec,vec![unique()]).unwrap();
+    let b=ManagedCollection::create(&mut tx,"b","item-v1",ItemCodec,vec![unique()]).unwrap();
+    for n in 0..3i64{let row=Item{due:n,course:"math".into(),done:false};a.put(&mut tx,&n.to_be_bytes(),&row).unwrap();b.put(&mut tx,&n.to_be_bytes(),&row).unwrap();}
+    let q=TypedQuery::new().select(Item::field_course()).limit(1);
+    let mut seen=Vec::new();a.stream_project(&tx,&q,|r|{seen.push(r);Ok(true)}).unwrap();assert_eq!(seen.len(),1);
+    assert!(a.project(&tx,&TypedQuery::new().max_bytes(1)).is_err());
+    let r=TypedQuery::new().select(Item::field_course()).select(Item::field_due());
+    let (strategy,rows)=join_collections(&tx,&a,&b,&JoinQuery{left:&q,right:&r,left_column:0,right_column:0,max_rows:10,max_bytes:4096}).unwrap();
+    assert_eq!(strategy,JoinStrategy::PersistentIndex);assert_eq!(rows.len(),3);
+}

@@ -8,7 +8,9 @@ mod managed;
 mod typed_query;
 mod typed_subscription;
 pub use typed_subscription::{TypedSubscription, TypedEvent};
-pub use typed_query::ProjectedRow;
+pub use typed_query::{ProjectedRow,row_bytes};
+mod cross_query;
+pub use cross_query::{JoinQuery,JoinError,JoinStrategy,join_collections};
 pub use managed::{ManagedCollection, ManagedError, MigrationError, RecordRows};
 pub use collection::{Collection, CollectionError};
 

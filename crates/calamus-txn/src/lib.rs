@@ -58,6 +58,7 @@ pub enum TxnError {
     InvalidRange,
     FutureGeneration,
     RowBudgetExceeded,
+    ByteBudgetExceeded,
     ReservedNamespace,
     GroupPublication { uncertain: bool, detail: String },
     SerializationCycle { transaction: u64 },
@@ -178,27 +179,46 @@ impl Transaction {
     }
 
     pub fn range_bounded(&self, lower:Option<&[u8]>, upper:Option<&[u8]>, max_rows:usize)->Result<Vec<Row>,TxnError>{
-        if lower.zip(upper).is_some_and(|(lo, hi)| lo > hi) { return Err(TxnError::InvalidRange); }
-        if lower.zip(upper).is_some_and(|(lo, hi)| lo == hi) { return Ok(Vec::new()); }
-        let range = history::KeyRange { lower: lower.map(<[u8]>::to_vec), upper: upper.map(<[u8]>::to_vec) };
-        self.reads.lock().map_err(|_| TxnError::Poisoned)?.ranges.insert(range.clone());
-        let cursor = lower.map_or_else(|| self.snapshot.tree.scan(), |lo| self.snapshot.tree.scan_from(lo));
-        let mut rows = BTreeMap::new();
-        for row in cursor {
-            let (key, value) = row?;
-            if upper.is_some_and(|hi| key.as_slice() >= hi) { break; }
-            // Resolve tombstones before budgeting the visible result.
-            if self.writes.contains_key(&key){continue;}
+        self.range_budgeted(lower,upper,max_rows,usize::MAX)
+    }
+
+    pub fn range_budgeted(&self,lower:Option<&[u8]>,upper:Option<&[u8]>,max_rows:usize,max_bytes:usize)->Result<Vec<Row>,TxnError>{
+        let mut rows=Vec::new();let mut bytes=0usize;
+        self.visit_range(lower,upper,|k,v|{
             if rows.len()>=max_rows{return Err(TxnError::RowBudgetExceeded)}
-            rows.insert(key, value);
-        }
-        for (key, value) in self.writes.range::<[u8], _>(range.bounds()) {
-            match value {
-                Some(value) => { if rows.len()>=max_rows{return Err(TxnError::RowBudgetExceeded)} rows.insert(key.clone(), value.clone()); }
-                None => { rows.remove(key); }
+            bytes=bytes.saturating_add(k.len()).saturating_add(v.len()).saturating_add(std::mem::size_of::<Row>());
+            if bytes>max_bytes{return Err(TxnError::ByteBudgetExceeded)}
+            rows.push((k,v));Ok(true)
+        })?;
+        Ok(rows)
+    }
+
+    /// Visit ordered visible rows with bounded buffering. Returning false stops
+    /// execution, but the entire requested predicate remains registered.
+    pub fn visit_range<E:From<TxnError>>(&self,lower:Option<&[u8]>,upper:Option<&[u8]>,mut visit:impl FnMut(Key,Value)->Result<bool,E>)->Result<(),E>{
+        if lower.zip(upper).is_some_and(|(lo,hi)|lo>hi){return Err(TxnError::InvalidRange.into())}
+        if lower.zip(upper).is_some_and(|(lo,hi)|lo==hi){return Ok(())}
+        let range=history::KeyRange{lower:lower.map(<[u8]>::to_vec),upper:upper.map(<[u8]>::to_vec)};
+        self.reads.lock().map_err(|_|TxnError::Poisoned)?.ranges.insert(range.clone());
+        let mut cursor=lower.map_or_else(||self.snapshot.tree.scan(),|lo|self.snapshot.tree.scan_from(lo)).peekable();
+        let mut overlay=self.writes.range::<[u8],_>(range.bounds()).peekable();
+        loop{
+            if let Some(Err(_))=cursor.peek(){let error=cursor.next().unwrap().unwrap_err();return Err(TxnError::from(error).into())}
+            let base=cursor.peek().and_then(|r|r.as_ref().ok()).filter(|(k,_)|upper.is_none_or(|u|k.as_slice()<u));
+            let order=match (base,overlay.peek()){
+                (None,None)=>break,
+                (Some(_),None)=>std::cmp::Ordering::Less,
+                (None,Some(_))=>std::cmp::Ordering::Greater,
+                (Some((key,_)),Some((other,_)))=>key.cmp(other),
+            };
+            if order.is_lt(){let(k,v)=cursor.next().unwrap().map_err(TxnError::from)?;if !visit(k,v)?{break}}
+            else{
+                if order.is_eq(){cursor.next();}
+                let(k,v)=overlay.next().unwrap();
+                if let Some(v)=v && !visit(k.clone(),v.clone())?{break}
             }
         }
-        Ok(rows.into_iter().collect())
+        Ok(())
     }
 
     pub fn scan(&self) -> Result<Vec<Row>, TxnError> { self.range(None, None) }

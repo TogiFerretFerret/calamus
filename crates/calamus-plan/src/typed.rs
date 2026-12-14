@@ -5,17 +5,18 @@ use std::marker::PhantomData;
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct Order{pub field:String,pub descending:bool}
 #[derive(Clone,Debug,Eq,PartialEq)]
-pub struct QuerySpec{pub predicate:Predicate,pub order:Vec<Order>,pub projection:Vec<String>,pub distinct:bool,pub limit:Option<usize>,pub max_rows:usize}
+pub struct QuerySpec{pub predicate:Predicate,pub order:Vec<Order>,pub projection:Vec<String>,pub distinct:bool,pub limit:Option<usize>,pub max_rows:usize,pub max_bytes:usize}
 pub struct TypedQuery<R:Record>{spec:QuerySpec,marker:PhantomData<fn()->R>}
 impl<R:Record> Default for TypedQuery<R>{fn default()->Self{Self::new()}}
 impl<R:Record> TypedQuery<R>{
-    pub fn new()->Self{Self{spec:QuerySpec{predicate:Predicate::True,order:Vec::new(),projection:Vec::new(),distinct:false,limit:None,max_rows:100_000},marker:PhantomData}}
+    pub fn new()->Self{Self{spec:QuerySpec{predicate:Predicate::True,order:Vec::new(),projection:Vec::new(),distinct:false,limit:None,max_rows:100_000,max_bytes:64*1024*1024},marker:PhantomData}}
     pub fn filter(mut self,expr:TypedExpr<R>)->Self{self.spec.predicate=expr.into_predicate();self}
     pub fn order_by<T:FieldValue>(mut self,f:FieldRef<R,T>,descending:bool)->Self{self.spec.order.push(Order{field:f.name().into(),descending});self}
     pub fn select<T:FieldValue>(mut self,f:FieldRef<R,T>)->Self{self.spec.projection.push(f.name().into());self}
     pub fn distinct(mut self)->Self{self.spec.distinct=true;self}
     pub fn limit(mut self,n:usize)->Self{self.spec.limit=Some(n);self}
     pub fn max_rows(mut self,n:usize)->Self{self.spec.max_rows=n;self}
+    pub fn max_bytes(mut self,n:usize)->Self{self.spec.max_bytes=n;self}
     pub fn spec(&self)->&QuerySpec{&self.spec}
 }
 #[derive(Clone,Debug,Eq,PartialEq)]
@@ -28,7 +29,7 @@ fn conjunction<'a>(p:&'a Predicate,out:&mut Vec<(&'a str,Compare,&'a Scalar)>){
     match p{Predicate::Compare{field,op,value}=>out.push((field,*op,value)),Predicate::And(a,b)=>{conjunction(a,out);conjunction(b,out)},_=>{}}
 }
 pub fn plan_typed(d:&Descriptor,spec:&QuerySpec)->Result<TypedPlan,PlanError>{
-    if spec.max_rows==0{return Err(PlanError::InvalidBudget)}
+    if spec.max_rows==0||spec.max_bytes==0{return Err(PlanError::InvalidBudget)}
     let exists=|name:&str|d.schema.fields.iter().any(|f|f.name==name);
     if !spec.predicate.validate(&d.schema)||spec.order.iter().any(|o|!exists(&o.field))||spec.projection.iter().any(|f|!exists(f)){return Err(PlanError::InvalidField)}
     let mut comparisons=Vec::new();conjunction(&spec.predicate,&mut comparisons);

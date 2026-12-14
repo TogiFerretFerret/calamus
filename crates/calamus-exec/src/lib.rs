@@ -64,4 +64,4 @@ mod tests {
 }
 
 mod relational;
-pub use relational::{Relation, RelError, JoinKind, Aggregate, join, aggregate, RelPlan, execute_relation};
+pub use relational::{Relation, RelError, JoinKind, Aggregate, join, join_budgeted, aggregate, RelPlan, execute_relation};
