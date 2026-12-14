@@ -1,0 +1,47 @@
+//! Bounded materialized relational operators over scalar projections.
+use calamus_schema::Scalar;
+use std::collections::BTreeMap;
+pub type Relation=Vec<Vec<Scalar>>;
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum RelError{InvalidColumn,Budget,Overflow}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum JoinKind{Hash,Merge,Index}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum Aggregate{Count,SumI64(usize),Min(usize),Max(usize)}
+fn push(out:&mut Relation,row:Vec<Scalar>,budget:usize)->Result<(),RelError>{if out.len()>=budget{return Err(RelError::Budget)}out.push(row);Ok(())}
+pub fn join(left:&Relation,right:&Relation,l:usize,r:usize,kind:JoinKind,budget:usize)->Result<Relation,RelError>{
+    if left.len()>budget||right.len()>budget{return Err(RelError::Budget)}
+    if left.iter().any(|row|row.get(l).is_none())||right.iter().any(|row|row.get(r).is_none()){return Err(RelError::InvalidColumn)}
+    let mut out=Vec::new();
+    match kind{
+        JoinKind::Hash=>{
+            let mut index=std::collections::HashMap::<Vec<u8>,Vec<&Vec<Scalar>>>::new();
+            for row in right{let mut key=Vec::new();row[r].encode(&mut key);index.entry(key).or_default().push(row);}
+            for a in left{let mut key=Vec::new();a[l].encode(&mut key);if let Some(rows)=index.get(&key){for b in rows{let mut v=a.clone();v.extend(b.iter().cloned());push(&mut out,v,budget)?;}}}
+        }
+        JoinKind::Merge=>{
+            let mut a:Vec<_>=left.iter().collect();let mut b:Vec<_>=right.iter().collect();a.sort_by(|x,y|x[l].cmp(&y[l]));b.sort_by(|x,y|x[r].cmp(&y[r]));
+            let(mut i,mut j)=(0,0);
+            while i<a.len()&&j<b.len(){match a[i][l].cmp(&b[j][r]){std::cmp::Ordering::Less=>i+=1,std::cmp::Ordering::Greater=>j+=1,std::cmp::Ordering::Equal=>{let end=j+b[j..].partition_point(|row|row[r]==b[j][r]);while i<a.len()&&a[i][l]==b[j][r]{for row in &b[j..end]{let mut v=a[i].clone();v.extend(row.iter().cloned());push(&mut out,v,budget)?;}i+=1;}j=end;}}}
+        }
+        JoinKind::Index=>{
+            let mut index=BTreeMap::<&Scalar,Vec<&Vec<Scalar>>>::new();for row in right{index.entry(&row[r]).or_default().push(row);}
+            for a in left{if let Some(rows)=index.get(&a[l]){for b in rows{let mut v=a.clone();v.extend(b.iter().cloned());push(&mut out,v,budget)?;}}}
+        }
+    }
+    Ok(out)
+}
+pub fn aggregate(rows:&Relation,group:&[usize],ops:&[Aggregate],budget:usize)->Result<Relation,RelError>{
+    if rows.len()>budget{return Err(RelError::Budget)}
+    let mut groups=BTreeMap::<Vec<Scalar>,Vec<&Vec<Scalar>>>::new();
+    if group.is_empty(){groups.insert(Vec::new(),Vec::new());}
+    for row in rows{let key=group.iter().map(|&i|row.get(i).cloned().ok_or(RelError::InvalidColumn)).collect::<Result<Vec<_>,_>>()?;groups.entry(key).or_default().push(row);}
+    let mut out=Vec::new();
+    for (mut key,rows) in groups{
+        for op in ops{let value=match *op{
+            Aggregate::Count=>Scalar::U64(rows.len() as u64),
+            Aggregate::SumI64(i)=>{let mut total=0i64;for row in &rows{match row.get(i){Some(Scalar::I64(v))=>total=total.checked_add(*v).ok_or(RelError::Overflow)?,Some(Scalar::Null)=>{},_=>return Err(RelError::InvalidColumn)}}Scalar::I64(total)},
+            Aggregate::Min(i)|Aggregate::Max(i)=>{let mut values=rows.iter().map(|row|row.get(i).cloned().ok_or(RelError::InvalidColumn)).collect::<Result<Vec<_>,_>>()?;if matches!(op,Aggregate::Min(_)){values.sort();}else{values.sort_by(|a,b|b.cmp(a));}values.into_iter().next().unwrap_or(Scalar::Null)}
+        };key.push(value);}push(&mut out,key,budget)?;
+    }Ok(out)
+}

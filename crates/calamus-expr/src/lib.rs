@@ -40,3 +40,6 @@ mod tests {
         assert!(!expr.matches(b"b", &[1]));
     }
 }
+
+mod typed;
+pub use typed::{Compare, Predicate, TypedExpr, FieldPredicate};

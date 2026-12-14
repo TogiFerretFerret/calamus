@@ -5,7 +5,9 @@ extern crate self as calamus;
 
 mod collection;
 mod managed;
-pub use managed::{ManagedCollection, ManagedError};
+mod typed_query;
+pub use typed_query::ProjectedRow;
+pub use managed::{ManagedCollection, ManagedError, RecordRows};
 pub use collection::{Collection, CollectionError};
 
 pub use calamus_alloc as alloc;

@@ -66,3 +66,6 @@ mod tests {
         assert_eq!(b.access(), &Access::FullScan);
     }
 }
+
+mod typed;
+pub use typed::{TypedQuery, QuerySpec, TypedPlan, IndexAccess, Order, PlanError, plan_typed};

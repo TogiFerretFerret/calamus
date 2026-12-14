@@ -36,3 +36,17 @@ fn persistent_catalog_index_atomicity_and_rebuild(){
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn typed_composite_range_projection_and_budget(){
+    use calamus::{expr::FieldPredicate,plan::{TypedQuery,IndexAccess},schema::Scalar};
+    let db=Database::default();let mut tx=db.begin().unwrap();
+    let c=ManagedCollection::create(&mut tx,"items","item-v1",ItemCodec,vec![unique()]).unwrap();
+    for n in 0..10i64{c.put(&mut tx,&n.to_be_bytes(),&Item{due:n,course:"math".into(),done:n%2==0}).unwrap();}
+    let q=TypedQuery::new().filter(Item::field_course().eq("math".into()).and(Item::field_due().ge(3)).and(Item::field_due().lt(8))).order_by(Item::field_due(),true).limit(2);
+    assert!(matches!(c.explain(&q).unwrap().access,IndexAccess::Range{..}));
+    assert_eq!(c.query(&tx,&q).unwrap().into_iter().map(|(_,r)|r.due).collect::<Vec<_>>(),vec![7,6]);
+    let q=TypedQuery::new().select(Item::field_done()).distinct();
+    assert_eq!(c.project(&tx,&q).unwrap(),vec![vec![Scalar::Bool(true)],vec![Scalar::Bool(false)]]);
+    assert!(c.query(&tx,&TypedQuery::new().max_rows(2)).is_err());
+}

@@ -13,3 +13,4 @@ workspace = true
 calamus-plan.workspace = true
 calamus-txn.workspace = true
 calamus-tree.workspace = true
+calamus-schema.workspace = true

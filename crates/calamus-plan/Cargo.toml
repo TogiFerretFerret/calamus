@@ -13,3 +13,4 @@ workspace = true
 calamus-expr.workspace = true
 calamus-catalog.workspace = true
 calamus-schema.workspace = true
+calamus-key.workspace = true

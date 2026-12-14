@@ -5,7 +5,8 @@ use std::{collections::BTreeMap,marker::PhantomData};
 pub enum ManagedError<E>{Codec(E),Catalog(CatalogFailure),Transaction(TxnError),Schema,Unique(String),Corrupt,Limit}
 impl<E> From<TxnError> for ManagedError<E>{fn from(e:TxnError)->Self{Self::Transaction(e)}}
 impl<E> From<CatalogFailure> for ManagedError<E>{fn from(e:CatalogFailure)->Self{Self::Catalog(e)}}
-pub struct ManagedCollection<R,C>{descriptor:Descriptor,codec:C,marker:PhantomData<fn()->R>}
+pub type RecordRows<R> = Vec<(Vec<u8>, R)>;
+pub struct ManagedCollection<R,C>{pub(crate) descriptor:Descriptor,pub(crate) codec:C,marker:PhantomData<fn()->R>}
 impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
     pub fn create(tx:&mut Transaction,name:&str,codec_id:&str,codec:C,indexes:Vec<Index>)->Result<Self,ManagedError<C::Error>>{
         let descriptor=Descriptor{schema:Schema{name:name.into(),fields:R::fields(),indexes},version:1,codec:codec_id.into()};
@@ -59,7 +60,7 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
         for index in &self.descriptor.schema.indexes{writes.insert(self.index_key(&old,index,id)?,None);}
         writes.insert(self.descriptor.record_key(id),None);tx.apply_batch(writes)?;Ok(true)
     }
-    pub fn scan(&self,tx:&Transaction)->Result<Vec<(Vec<u8>,R)>,ManagedError<C::Error>>{
+    pub fn scan(&self,tx:&Transaction)->Result<RecordRows<R>,ManagedError<C::Error>>{
         PersistentCatalog::require(tx,&self.descriptor)?;
         let prefix=self.descriptor.record_prefix();
         tx.prefix(&prefix)?.into_iter().map(|(k,v)|Ok((k[prefix.len()..].to_vec(),self.decode(&v)?))).collect()

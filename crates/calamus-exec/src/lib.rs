@@ -62,3 +62,6 @@ mod tests {
         assert!(execute_tree(&tree, &p).unwrap().is_empty());
     }
 }
+
+mod relational;
+pub use relational::{Relation, RelError, JoinKind, Aggregate, join, aggregate};

@@ -52,6 +52,7 @@ pub enum TxnError {
     Poisoned,
     InvalidRange,
     FutureGeneration,
+    RowBudgetExceeded,
     GroupPublication { uncertain: bool, detail: String },
     SerializationCycle { transaction: u64 },
     Tree(TreeError),
@@ -167,6 +168,10 @@ impl Transaction {
     /// Return rows in [lower, upper). None denotes an unbounded endpoint.
     /// Register the entire predicate, including gaps and empty results.
     pub fn range(&self, lower: Option<&[u8]>, upper: Option<&[u8]>) -> Result<Vec<Row>, TxnError> {
+        self.range_bounded(lower,upper,usize::MAX)
+    }
+
+    pub fn range_bounded(&self, lower:Option<&[u8]>, upper:Option<&[u8]>, max_rows:usize)->Result<Vec<Row>,TxnError>{
         if lower.zip(upper).is_some_and(|(lo, hi)| lo > hi) { return Err(TxnError::InvalidRange); }
         if lower.zip(upper).is_some_and(|(lo, hi)| lo == hi) { return Ok(Vec::new()); }
         let range = history::KeyRange { lower: lower.map(<[u8]>::to_vec), upper: upper.map(<[u8]>::to_vec) };
@@ -176,11 +181,14 @@ impl Transaction {
         for row in cursor {
             let (key, value) = row?;
             if upper.is_some_and(|hi| key.as_slice() >= hi) { break; }
+            // Resolve tombstones before budgeting the visible result.
+            if self.writes.contains_key(&key){continue;}
+            if rows.len()>=max_rows{return Err(TxnError::RowBudgetExceeded)}
             rows.insert(key, value);
         }
         for (key, value) in self.writes.range::<[u8], _>(range.bounds()) {
             match value {
-                Some(value) => { rows.insert(key.clone(), value.clone()); }
+                Some(value) => { if rows.len()>=max_rows{return Err(TxnError::RowBudgetExceeded)} rows.insert(key.clone(), value.clone()); }
                 None => { rows.remove(key); }
             }
         }
@@ -193,6 +201,8 @@ impl Transaction {
         let upper = calamus_key::prefix_end(prefix);
         self.range(Some(prefix), upper.as_deref())
     }
+
+    pub fn prefix_bounded(&self,prefix:&[u8],max_rows:usize)->Result<Vec<Row>,TxnError>{let upper=calamus_key::prefix_end(prefix);self.range_bounded(Some(prefix),upper.as_deref(),max_rows)}
 
     /// No physical pages are allocated until commit. Return the previous
     /// transaction-visible value and track the read needed to return it.
