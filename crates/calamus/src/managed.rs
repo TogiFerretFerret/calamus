@@ -54,13 +54,13 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
             if index.unique && tx.get(&k)?.is_some_and(|v|v!=id){return Err(ManagedError::Unique(index.name.clone()))}
             writes.insert(k,Some(id.to_vec()));
         }
-        writes.insert(self.descriptor.record_key(id),Some(bytes));tx.apply_batch(writes)?;Ok(())
+        writes.insert(self.descriptor.record_key(id),Some(bytes));tx.apply_managed(writes)?;Ok(())
     }
     pub fn delete(&self,tx:&mut Transaction,id:&[u8])->Result<bool,ManagedError<C::Error>>{
         let Some(old)=self.get(tx,id)? else{return Ok(false)};
         let mut writes=BTreeMap::new();
         for index in &self.descriptor.schema.indexes{writes.insert(self.index_key(&old,index,id)?,None);}
-        writes.insert(self.descriptor.record_key(id),None);tx.apply_batch(writes)?;Ok(true)
+        writes.insert(self.descriptor.record_key(id),None);tx.apply_managed(writes)?;Ok(true)
     }
     pub fn scan(&self,tx:&Transaction)->Result<RecordRows<R>,ManagedError<C::Error>>{
         PersistentCatalog::require(tx,&self.descriptor)?;
@@ -85,7 +85,7 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
                 writes.insert(k,Some(id.clone()));
             }
         }
-        writes.insert(self.descriptor.catalog_key(),Some(bytes));tx.apply_batch(writes)?;Ok(self)
+        writes.insert(self.descriptor.catalog_key(),Some(bytes));tx.apply_managed(writes)?;Ok(self)
     }
     /// Atomically transform records and rebuild all indexes with a new
     /// descriptor/codec. The caller supplies an explicit transformation.
@@ -111,7 +111,7 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
             writes.insert(next.descriptor.record_key(&id),Some(bytes));
         }
         writes.insert(next.descriptor.catalog_key(),Some(descriptor));
-        tx.apply_batch(writes).map_err(ManagedError::from).map_err(MigrationError::New)?;
+        tx.apply_managed(writes).map_err(ManagedError::from).map_err(MigrationError::New)?;
         Ok(next)
     }
     pub fn index_tuple_prefix(&self,index:&Index,values:&[Scalar])->Vec<u8>{

@@ -2,7 +2,7 @@
 use calamus_schema::{Schema,Field,FieldType,Index};
 use calamus_txn::{Transaction,TxnError};
 use calamus_key::push_str;
-const ROOT:&[u8]=b"\xffCLM\x01";
+const ROOT:&[u8]=calamus_txn::MANAGED_PREFIX;
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct Descriptor { pub schema:Schema,pub version:u64,pub codec:String }
 #[derive(Debug)]
@@ -48,7 +48,7 @@ impl PersistentCatalog{
     }
     pub fn create(tx:&mut Transaction,d:&Descriptor)->Result<(),CatalogFailure>{
         if Self::get(tx,&d.schema.name)?.is_some(){return Err(CatalogFailure::Duplicate)}
-        tx.put(d.catalog_key(),d.encode()?)?;Ok(())
+        tx.apply_managed(std::collections::BTreeMap::from([(d.catalog_key(),Some(d.encode()?))]))?;Ok(())
     }
     pub fn require(tx:&Transaction,d:&Descriptor)->Result<(),CatalogFailure>{
         match Self::get(tx,&d.schema.name)?{Some(actual) if actual==*d=>Ok(()),Some(_)=>Err(CatalogFailure::Mismatch),None=>Err(CatalogFailure::Missing)}

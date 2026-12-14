@@ -92,3 +92,20 @@ fn record_migration_and_persistent_index_join(){
     let tx=db.begin().unwrap();assert!(ManagedCollection::open(&tx,"items","item-v1",ItemCodec).is_err());
     assert_eq!(c.scan(&tx).unwrap()[0].1.priority,Some(1));
 }
+
+#[derive(CalamusRecord)]
+struct Nested { due: i16 }
+#[derive(CalamusRecord)]
+struct Outer { #[calamus(nested)] meta: Nested, #[calamus(skip)] opaque: Vec<String> }
+#[test]
+fn nested_fields_and_reserved_namespace(){
+    use calamus::{expr::FieldPredicate,txn::MANAGED_PREFIX,TxnError};
+    let r=Outer{meta:Nested{due:3},opaque:vec!["kept by codec".into()]};
+    assert_eq!(r.opaque.len(),1);
+    assert_eq!(Outer::fields()[0].name,"meta.due");
+    assert_eq!(r.field("meta.due"),Some(Scalar::I64(3)));
+    assert!(Outer::field_meta(Nested::field_due()).ge(2).into_predicate().matches(&r));
+    let db=Database::default();let mut tx=db.begin().unwrap();
+    assert!(matches!(tx.put(MANAGED_PREFIX.to_vec(),vec![1]),Err(TxnError::ReservedNamespace)));
+    assert!(matches!(tx.delete(MANAGED_PREFIX),Err(TxnError::ReservedNamespace)));
+}

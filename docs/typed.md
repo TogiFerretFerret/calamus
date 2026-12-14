@@ -34,6 +34,5 @@ The descriptor is persisted with file-backed databases. Open it later
 with the same codec identity and compatible record metadata. Use project()
 for selected/distinct scalar results. Use explain() to inspect index
 access. TypedSubscription::subscribe accepts a collection handle and
-TypedQuery and delivers ordered projection replacements. Raw transaction
-APIs must not touch the managed reserved namespace. The snippet assumes
+TypedQuery and delivers ordered projection replacements. Raw transaction writes reject the managed reserved namespace. The snippet assumes
 an application-provided codec; see tests/managed.rs for a complete example.

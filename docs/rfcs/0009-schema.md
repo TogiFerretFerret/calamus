@@ -5,8 +5,7 @@ Managed keys reserve FF 43 4C 4D 01, then kind byte:
 All append the escaped collection name; index keys append escaped index
 name, then tuple and optional encoded primary ID. Primary record keys
 append raw ID. Index values are raw primary IDs. Raw transaction callers
-must not write this namespace; separation is a contract, not a security
-boundary. Legacy Collection is a separate unchecked API.
+cannot write this namespace through put/delete/apply_batch; the explicitly internal managed batch and low-level tree remain trust boundaries. Legacy Collection is a separate unchecked API.
 
 CAT1 descriptor: magic, version u64 LE, collection name and codec ID
 (length-prefixed UTF-8 u32 LE), field count and fields (name, kind byte
@@ -17,9 +16,7 @@ A handle requires exact descriptor equality; open additionally checks
 record field layout and supplied codec identity.
 
 Named nongeneric record derive emits descriptors, scalar extraction,
-and typed field_NAME references. Supported scalars: bool, u32/u64,
-i32/i64, f64, String, Vec<u8>, Option thereof. Manual implementations
-can expose nested fields under explicit names. Record codec owns bytes;
+and typed field_NAME references. Supported scalars: bool, u8/u16/u32/u64, i8/i16/i32/i64, f64, String, Vec<u8>, Option thereof. #[calamus(nested)] flattens named nested records with dot-qualified paths and typed field composition; #[calamus(skip)] leaves opaque data to the codec. Record codec owns bytes;
 codec ID is caller-declared, and must uniquely identify compatible
 encoding. GeneratedMessage adapts generated types or wrappers without
 depending on a particular Protobuf runtime. Unknown-field retention
@@ -30,4 +27,4 @@ and atomically stages primary and secondary mutations. Unique nulls
 compare equal (one owner per complete tuple). A conflicting write cannot
 commit against another owner. Rebuild indexes atomically from tracked
 record/index ranges and increment schema version. Stale handles fail.
-Explicit record/codec migration transforms old records, replaces the descriptor and rebuilds indexes in one overlay. Automatic nested derive, collection drop and stronger raw namespace enforcement remain open.
+Explicit record/codec migration transforms old records, replaces the descriptor and rebuilds indexes in one overlay. Optional nested records, collection drop and stronger low-level trust-boundary enforcement remain open.

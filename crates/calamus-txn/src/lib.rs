@@ -8,6 +8,8 @@ mod history;
 mod group;
 mod watch;
 pub use watch::{CommitWatch, WatchKey};
+/// Reserved managed catalog and index namespace.
+pub const MANAGED_PREFIX: &[u8] = b"\xffCLM\x01";
 mod mvsg;
 pub use mvsg::Isolation;
 pub use group::GroupStats;
@@ -56,6 +58,7 @@ pub enum TxnError {
     InvalidRange,
     FutureGeneration,
     RowBudgetExceeded,
+    ReservedNamespace,
     GroupPublication { uncertain: bool, detail: String },
     SerializationCycle { transaction: u64 },
     Tree(TreeError),
@@ -210,6 +213,7 @@ impl Transaction {
     /// No physical pages are allocated until commit. Return the previous
     /// transaction-visible value and track the read needed to return it.
     pub fn put(&mut self, key: Key, value: Value) -> Result<Option<Value>, TxnError> {
+        if key.starts_with(MANAGED_PREFIX) { return Err(TxnError::ReservedNamespace); }
         self.snapshot.tree.validate_entry(&key, &value)?;
         let old = self.get(&key)?;
         self.writes.insert(key, Some(value));
@@ -217,6 +221,7 @@ impl Transaction {
     }
 
     pub fn delete(&mut self, key: &[u8]) -> Result<Option<Value>, TxnError> {
+        if key.starts_with(MANAGED_PREFIX) { return Err(TxnError::ReservedNamespace); }
         let old = self.get(key)?;
         if old.is_some() { self.writes.insert(key.to_vec(), None); }
         Ok(old)
@@ -225,6 +230,19 @@ impl Transaction {
     /// Stage a multi-key logical mutation atomically. Validate every entry
     /// and record old versions before changing the overlay.
     pub fn apply_batch(&mut self, writes: BTreeMap<Key, Option<Value>>) -> Result<(), TxnError> {
+        if writes.keys().any(|k| k.starts_with(MANAGED_PREFIX)) { return Err(TxnError::ReservedNamespace); }
+        self.stage_batch(writes)
+    }
+
+    /// Internal cross-crate entry point for catalog and managed record updates.
+    /// This is not a security boundary; low-level callers must honor invariants.
+    #[doc(hidden)]
+    pub fn apply_managed(&mut self, writes: BTreeMap<Key, Option<Value>>) -> Result<(), TxnError> {
+        if writes.keys().any(|k| !k.starts_with(MANAGED_PREFIX)) { return Err(TxnError::ReservedNamespace); }
+        self.stage_batch(writes)
+    }
+
+    fn stage_batch(&mut self, writes: BTreeMap<Key, Option<Value>>) -> Result<(), TxnError> {
         for (key,value) in &writes {
             if let Some(value)=value { self.snapshot.tree.validate_entry(key,value)?; }
             self.get(key)?;
