@@ -12,3 +12,6 @@ workspace = true
 [dependencies]
 calamus-types.workspace = true
 calamus-tree.workspace = true
+calamus-schema.workspace = true
+calamus-txn.workspace = true
+calamus-key.workspace = true

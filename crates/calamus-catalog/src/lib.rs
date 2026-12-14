@@ -71,3 +71,6 @@ mod tests {
         assert_eq!(c.get("assignments"), Some(b));
     }
 }
+
+mod persistent;
+pub use persistent::{Descriptor, CatalogFailure, PersistentCatalog};

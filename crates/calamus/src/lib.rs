@@ -4,6 +4,8 @@
 extern crate self as calamus;
 
 mod collection;
+mod managed;
+pub use managed::{ManagedCollection, ManagedError};
 pub use collection::{Collection, CollectionError};
 
 pub use calamus_alloc as alloc;

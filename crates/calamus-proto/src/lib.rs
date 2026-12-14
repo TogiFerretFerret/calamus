@@ -153,3 +153,18 @@ mod tests {
         assert_eq!(WireCodec.decode(&overflow), Err(WireError::Overflow));
     }
 }
+
+/// Adapter for generated message types. Implement this trait on a generated
+/// type or a local wrapper using its runtime's encode/decode operations.
+pub trait GeneratedMessage: Sized {
+    type Error;
+    fn encode_message(&self)->Result<Vec<u8>,Self::Error>;
+    fn decode_message(bytes:&[u8])->Result<Self,Self::Error>;
+}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct GeneratedCodec;
+impl<T:GeneratedMessage> Codec<T> for GeneratedCodec{
+    type Error=T::Error;
+    fn encode(&self,value:&T)->Result<Vec<u8>,Self::Error>{value.encode_message()}
+    fn decode(&self,bytes:&[u8])->Result<T,Self::Error>{T::decode_message(bytes)}
+}

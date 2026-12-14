@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 
 pub trait Record {
     const NAME: &'static str;
+    fn fields() -> Vec<Field> { Vec::new() }
+    fn field(&self, _name: &str) -> Option<Scalar> { None }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -102,3 +104,6 @@ mod tests {
         assert_eq!(schema.validate(), Err(SchemaError::UnknownField));
     }
 }
+
+mod scalar;
+pub use scalar::{Scalar, FieldValue, FieldRef};

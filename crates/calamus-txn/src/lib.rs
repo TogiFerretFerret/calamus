@@ -209,6 +209,17 @@ impl Transaction {
         Ok(old)
     }
 
+    /// Stage a multi-key logical mutation atomically. Validate every entry
+    /// and record old versions before changing the overlay.
+    pub fn apply_batch(&mut self, writes: BTreeMap<Key, Option<Value>>) -> Result<(), TxnError> {
+        for (key,value) in &writes {
+            if let Some(value)=value { self.snapshot.tree.validate_entry(key,value)?; }
+            self.get(key)?;
+        }
+        self.writes.extend(writes);
+        Ok(())
+    }
+
     pub fn abort(self) {}
 
     pub fn commit(self) -> Result<Generation, TxnError> {
