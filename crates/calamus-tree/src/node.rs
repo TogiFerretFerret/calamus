@@ -23,6 +23,7 @@ pub(crate) enum Cell {
 
 pub(crate) type StoredRow = (Key, Cell);
 
+#[derive(Clone)]
 pub(crate) enum Node {
     Leaf(Vec<StoredRow>),
     Branch { level: u16, children: Vec<Child> },

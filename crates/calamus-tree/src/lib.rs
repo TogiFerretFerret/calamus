@@ -6,6 +6,7 @@ mod durable;
 mod reclaim;
 mod metadata;
 mod incremental;
+mod decoded;
 pub use incremental::CollectionProgress;
 pub use reclaim::ReclaimStats;
 pub use cursor::Cursor;
@@ -72,6 +73,7 @@ struct State {
 
 struct Store {
     pager: Pager<Box<dyn PageDevice>>,
+    decoded: decoded::Cache,
     next: AtomicU64,
     capacity: usize,
     // Serialize physical mutations/publication/reclamation, not snapshot reads.
@@ -93,10 +95,15 @@ impl Store {
         Ok((header, bytes))
     }
 
-    fn read(&self, id: PageId) -> Result<Node, TreeError> {
-        let (header, bytes) = self.raw(id)?;
-        Node::decode(header.kind, &bytes, id, self.max_entry())
+    fn read_shared(&self,id:PageId)->Result<Arc<Node>,TreeError>{
+        // Holding this shard through a miss and write invalidation prevents
+        // a reused physical ID from returning a stale parsed node.
+        self.decoded.read(id,||{
+            let (header,bytes)=self.raw(id)?;
+            Node::decode(header.kind,&bytes,id,self.max_entry())
+        })
     }
+    fn read(&self,id:PageId)->Result<Node,TreeError>{Ok(self.read_shared(id)?.as_ref().clone())}
 
     fn check_usable(&self) -> Result<(), TreeError> {
         if self.state.lock().map_err(|_| TreeError::Poisoned)?.uncertain {
@@ -131,7 +138,7 @@ impl Store {
             };
             (id, epoch)
         };
-        self.pager.write_unpublished(Header { kind, id, generation: epoch }, bytes)?;
+        self.decoded.invalidate_and(id,||self.pager.write_unpublished(Header { kind, id, generation: epoch }, bytes).map_err(TreeError::from))?;
         Ok(id)
     }
 
@@ -183,13 +190,14 @@ impl Store {
         }
     }
 
-    fn read_child(&self, child: &Child, level: u16) -> Result<Node, TreeError> {
-        let node = self.read(child.id)?;
+    fn read_child_shared(&self, child: &Child, level: u16) -> Result<Arc<Node>, TreeError> {
+        let node = self.read_shared(child.id)?;
         if node.level() != level || node.min() != Some(&child.min) {
             return Err(TreeError::Corrupt("child level or separator mismatch"));
         }
         Ok(node)
     }
+    fn read_child(&self,child:&Child,level:u16)->Result<Node,TreeError>{Ok(self.read_child_shared(child,level)?.as_ref().clone())}
 
     fn write(&self, node: Node) -> Result<Child, TreeError> {
         let min = node.min().ok_or(TreeError::Corrupt("empty node"))?.clone();
@@ -256,6 +264,7 @@ impl Tree {
         Self::validate_checkpoint(checkpoint)?;
         let store = Arc::new(Store {
             pager,
+            decoded: decoded::Cache::new(),
             next: AtomicU64::new(checkpoint.next_page.0),
             capacity: size - HEADER_LEN,
             gate: Mutex::new(()),
@@ -283,7 +292,7 @@ impl Tree {
 
     pub fn ensure_usable(&self) -> Result<(), TreeError> { self.store.check_usable() }
 
-    pub fn clear_cache(&self) -> Result<(), TreeError> { Ok(self.store.pager.clear_cache()?) }
+    pub fn clear_cache(&self) -> Result<(), TreeError> { self.store.decoded.clear()?; Ok(self.store.pager.clear_cache()?) }
 
     /// Flush pages only; callers must publish root metadata separately.
     pub fn flush(&self) -> Result<(), TreeError> {
@@ -300,12 +309,12 @@ impl Tree {
 
     pub fn get(&self, key: &[u8]) -> Result<Option<Value>, TreeError> {
         let Some(id) = self.root else { return Ok(None) };
-        let mut node = self.store.read(id)?;
+        let mut node = self.store.read_shared(id)?;
         loop {
-            match node {
+            match node.as_ref() {
                 Node::Leaf(rows) => return rows.binary_search_by(|(k, _)| k.as_slice().cmp(key)).ok().map(|i| self.store.value(&rows[i].1)).transpose(),
                 Node::Branch { level, children } => {
-                    node = self.store.read_child(&children[child_index(&children, key)], level - 1)?;
+                    node = self.store.read_child_shared(&children[child_index(children, key)], *level - 1)?;
                 }
             }
         }

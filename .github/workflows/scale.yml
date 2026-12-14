@@ -5,7 +5,10 @@ on:
     paths:
       - 'crates/calamus/benches/scale.rs'
       - '.github/workflows/scale.yml'
-      - 'crates/calamus-tree/src/lib.rs'
+      - 'crates/calamus-tree/src/**'
+      - 'crates/calamus-pager/src/**'
+      - 'crates/calamus-io/src/**'
+      - 'crates/calamus-format/src/**'
       - 'crates/calamus-reactive/src/incremental.rs'
 permissions:
   contents: read
