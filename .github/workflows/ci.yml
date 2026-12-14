@@ -20,7 +20,7 @@ jobs:
       - run: cargo test --workspace
       - run: cargo test -p calamus --features protobuf-reflection
       - run: cargo test -p calamus-proto --features reflection
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo fmt --all -- --check
         continue-on-error: true
       - name: Benchmark smoke

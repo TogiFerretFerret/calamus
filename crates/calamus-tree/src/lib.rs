@@ -35,6 +35,8 @@ pub enum TreeError {
     PublicationUncertain,
     NotDurable,
     InvalidGeneration,
+    UnsortedBulkInput,
+    NonemptyBulkTarget,
     NoValidSuperblock,
     Allocation(AllocError),
 }
@@ -319,6 +321,46 @@ impl Tree {
             return Err(TreeError::EntryTooLarge);
         }
         Ok(())
+    }
+
+    /// Build a fresh tree from strictly increasing keys, filling leaf and
+    /// branch pages once rather than copying paths per inserted record.
+    /// No root becomes visible on failure. Publication remains explicit.
+    pub fn bulk_load_sorted(&mut self,rows:impl IntoIterator<Item=Row>)->Result<(),TreeError>{
+        if !self.is_empty(){return Err(TreeError::NonemptyBulkTarget)}
+        let store=Arc::clone(&self.store);
+        let _gate=store.gate.lock().map_err(|_|TreeError::Poisoned)?;
+        store.check_usable()?;
+        let mut leaves=Vec::new();let mut node=Node::Leaf(Vec::new());let mut previous=None;let mut len=0usize;
+        for (key,value) in rows{
+            if previous.as_ref().is_some_and(|p:&Key|p>=&key){return Err(TreeError::UnsortedBulkInput)}
+            let cell=store.make_cell(&key,value)?;
+            previous=Some(key.clone());
+            let Node::Leaf(entries)=&mut node else{unreachable!()};
+            entries.push((key,cell));
+            if node.size()>store.capacity{
+                let right=node.split(node.len()-1);
+                leaves.push(store.write(node)?);node=right;
+            }
+            len=len.checked_add(1).ok_or(TreeError::AddressExhausted)?;
+        }
+        if node.len()!=0{leaves.push(store.write(node)?);}
+        let mut level=0u16;
+        while leaves.len()>1{
+            level=level.checked_add(1).filter(|&v|v<=MAX_LEVEL).ok_or(TreeError::AddressExhausted)?;
+            let mut parents=Vec::new();let mut branch=Node::Branch{level,children:Vec::new()};
+            for child in leaves{
+                let Node::Branch{children,..}=&mut branch else{unreachable!()};
+                children.push(child);
+                if branch.size()>store.capacity{
+                    let right=branch.split(branch.len()-1);parents.push(store.write(branch)?);branch=right;
+                }
+            }
+            if branch.len()!=0{parents.push(store.write(branch)?);}
+            leaves=parents;
+        }
+        let root=leaves.pop().map(|child|child.id);
+        self._pin=store.pin(root)?;self.root=root;self.len=len;Ok(())
     }
 
     /// Oversized values use immutable overflow chains; keys remain inline.

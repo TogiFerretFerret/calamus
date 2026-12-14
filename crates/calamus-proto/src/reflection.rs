@@ -63,3 +63,28 @@ impl<T:ReflectMessage+Default> Codec<Reflected<T>> for ReflectionCodec{
     fn encode(&self,value:&Reflected<T>)->Result<Vec<u8>,Self::Error>{Ok(value.message.encode_to_vec())}
     fn decode(&self,bytes:&[u8])->Result<Reflected<T>,Self::Error>{Ok(Reflected{message:DynamicMessage::decode(T::default().descriptor(),bytes)?,marker:PhantomData})}
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[derive(Clone,PartialEq,prost::Message)]
+    struct Item{#[prost(int64,tag="1")] due:i64}
+    impl ReflectMessage for Item{
+        fn descriptor(&self)->MessageDescriptor{
+            let descriptor:&[u8]=&[10,47,10,10,105,116,101,109,46,112,114,111,116,111,18,4,116,101,115,116,34,19,10,4,73,116,101,109,18,11,10,3,100,117,101,16,1,24,1,32,3,98,6,112,114,111,116,111,51];
+            prost_reflect::DescriptorPool::decode(descriptor).unwrap().get_message_by_name("test.Item").unwrap()
+        }
+    }
+    #[test]
+    fn extracts_generated_fields_and_retains_unknown_wire_values(){
+        let generated=Reflected::from_generated(&Item{due:7});
+        assert_eq!(generated.field("due"),Some(Scalar::I64(7)));
+        assert_eq!(Reflected::<Item>::fields()[0].name,"due");
+        let bytes=[8u8,7,0x98,0x06,42]; // unknown field 99
+        let reflected:Reflected<Item>=ReflectionCodec.decode(&bytes).unwrap();
+        assert_eq!(reflected.field("due"),Some(Scalar::I64(7)));
+        let encoded=ReflectionCodec.encode(&reflected).unwrap();
+        let wire=crate::WireCodec.decode(&encoded).unwrap();
+        assert!(wire.0.iter().any(|f|f.number==99&&f.value==crate::WireValue::Varint(42)));
+    }
+}

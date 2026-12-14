@@ -355,3 +355,15 @@ fn group_metadata_alternates_physical_slots_independently_of_generation() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn sorted_bulk_load_is_compact_and_snapshot_safe(){
+    let mut tree=Tree::new(MemoryDevice::new(256).unwrap()).unwrap();let old=tree.clone();
+    tree.bulk_load_sorted((0..1000u16).map(|i|(i.to_be_bytes().to_vec(),vec![i as u8;12]))).unwrap();
+    assert_eq!(tree.len(),1000);assert!(old.is_empty());check(&tree);
+    assert!(tree.checkpoint().next_page.0<400);
+    assert_eq!(tree.get(&999u16.to_be_bytes()).unwrap(),Some(vec![999u16 as u8;12]));
+    let mut bad=Tree::default();
+    assert!(matches!(bad.bulk_load_sorted([(vec![2],vec![1]),(vec![1],vec![2])]),Err(TreeError::UnsortedBulkInput)));
+    assert!(bad.is_empty());
+}

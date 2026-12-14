@@ -120,3 +120,15 @@ mod tests {
         assert_eq!(encode(&mut [0; 32], header, b"x"), Err(PageError::Length));
     }
 }
+
+#[cfg(test)]
+mod golden {
+    use super::*;
+    #[test]
+    fn envelope_v0_golden_bytes(){
+        let expected:[u8;64]=[67,76,77,83,0,0,20,0,4,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0,3,0,0,0,14,77,183,64,97,98,99,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+        let header=Header{kind:20,id:PageId(4),generation:Generation(7)};
+        let mut page=[0;64];encode(&mut page,header,b"abc").unwrap();assert_eq!(page,expected);
+        assert_eq!(decode(&expected),Ok((header,b"abc".as_slice())));
+    }
+}
