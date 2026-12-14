@@ -76,7 +76,7 @@ impl IncrementalView{
                 }
             }
             ViewSpec::Aggregate{group,ops}=>{
-                let input=self.buckets[0].get(key).map(|b|b.values().cloned().collect()).unwrap_or_default();
+                let input:Relation=self.buckets[0].get(key).map(|b|b.values().cloned().collect()).unwrap_or_default();
                 if group.is_empty()||!input.is_empty(){rows=aggregate(&input,group,ops,self.max_rows)?;}
             }
             ViewSpec::TopK{..}=>{}
