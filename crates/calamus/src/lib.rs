@@ -55,3 +55,6 @@ mod tests {
         assert_eq!(format::decode(&page), Ok((header, key.as_slice())));
     }
 }
+
+mod view_subscription;
+pub use view_subscription::{ViewSource,ViewSubscription,ViewError};

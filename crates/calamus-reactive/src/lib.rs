@@ -115,3 +115,6 @@ mod tests {
 
 mod push;
 pub use push::{Subscription, QueryEvent, SubscriptionError};
+
+mod incremental;
+pub use incremental::{IncrementalView,ViewSpec,InputChange,ViewStats};
