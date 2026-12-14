@@ -367,3 +367,27 @@ fn sorted_bulk_load_is_compact_and_snapshot_safe(){
     assert!(matches!(bad.bulk_load_sorted([(vec![2],vec![1]),(vec![1],vec![2])]),Err(TreeError::UnsortedBulkInput)));
     assert!(bad.is_empty());
 }
+
+#[test]
+fn segmented_feed_reuses_retained_pages_and_reclaims_expired_segments(){
+    let mut tree=Tree::create_durable(MemoryDevice::new(256).unwrap()).unwrap();
+    tree.insert(b"key".to_vec(),vec![1]).unwrap();
+    let mut parts=vec![(1,vec![1;1000]),(2,vec![2;1000]),(3,vec![3;1000])];
+    tree.publish_feed_segments(Generation(1),Generation(3),b"header",&parts).unwrap();
+    let before=tree.checkpoint().next_page.0;
+    parts.push((4,vec![4;1000]));
+    tree.publish_feed_segments(Generation(4),Generation(4),b"header",&parts).unwrap();
+    // A new 1000-byte segment uses five pages and the small manifest one.
+    // Rewriting the three retained segments would need fifteen more pages.
+    assert!(tree.checkpoint().next_page.0-before<=7);
+    let mut expected=b"header".to_vec();for (_,bytes) in &parts{expected.extend(bytes);}
+    assert_eq!(tree.durable_feed().unwrap(),expected);
+    parts.drain(..2);
+    tree.publish_feed_segments(Generation(5),Generation(5),b"next",&parts).unwrap();
+    while !tree.reclaim_step(32).unwrap().complete {}
+    tree.insert(b"another".to_vec(),vec![8;1000]).unwrap();
+    tree.publish_feed_segments(Generation(6),Generation(6),b"next",&parts).unwrap();
+    tree.reclaim().unwrap();
+    let mut expected=b"next".to_vec();for (_,bytes) in &parts{expected.extend(bytes);}
+    assert_eq!(tree.durable_feed().unwrap(),expected);
+}

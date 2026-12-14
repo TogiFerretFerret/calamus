@@ -18,21 +18,24 @@ between staging and published state; the version index is still cloned.
 
 SB02 superblocks are selected by explicit alternating slot, not logical
 generation parity. SB01 is not supported (pre-alpha format break). The
-56-byte metadata payload adds a root and length for a checksummed MD01
-auxiliary chain. That chain contains up to 65536 coalesced free extents and
-the bounded CF01 change-feed payload. Metadata chains are append-only
+56-byte metadata payload adds a root and length for a checksummed MD01 or MD02 auxiliary chain. MD01 stores the inline feed;
+MD02 stores up to 256 ordered (generation, head, length) immutable feed
+segment descriptors and the CF01 prefix. Both include up to 65536 free extents. Metadata chains are append-only
 during publication and are protected by both superblocks. Recovery validates
-both roots and both metadata chains, reconstructs safe free space from
-reachability, then verifies that the newest persisted free extents are a
+both roots, manifests and referenced segment chains, reconstructs safe free space from
+reachability (memoizing immutable shared subtrees), then verifies that the newest persisted free extents are a
 subset of reconstructed free space. The allocator metadata is a durable
 checkpoint/hint, not an unchecked authoritative map.
 
 The logical feed preserves per-transaction generations, before/after
 values and a retention floor across reopen. It remains bounded to 256
 batches / approximately 8 MiB accounted payload. A batch exceeding retention
-invalidates prior cursors. No push subscription yet. The current auxiliary
-chain rewrites the retained feed; incremental log pages remain a
-performance follow-up.
+invalidates prior cursors. Commit-driven subscriptions consume the feed. Publication reuses exact-match
+retained segments from the previous manifest and writes only new or changed
+segments plus the new manifest. Both selectable superblocks protect all
+referenced segment pages. MD01 remains readable; older binaries that do not
+recognize MD02 cannot safely open new databases. Small segments may waste
+page space; packing and incremental encoding remain follow-ups.
 
 Windows file creation requests FILE_FLAG_WRITE_THROUGH and attempts a
 parent directory flush; the explicit namespace-status API exposes whether

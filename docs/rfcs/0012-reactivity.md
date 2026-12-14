@@ -19,11 +19,14 @@ projections suppress delivery; replacement events refer to last delivered
 generation. Schema mismatch is an error requiring resubscription.
 
 Notifications are pushed; result computation is consumer-driven (recv or
-try_next), not a background thread. Point/prefix selectors use indexed dispatch; broad/range selectors are scanned and dead registrations are pruned. Typed queries prefilter change batches by filter, projection and ordering fields. Incremental typed top-k and joins and interval-tree range dispatch are future optimizations. Subscription
+try_next), not a background thread. Point/prefix selectors use indexed dispatch; broad/range selectors are scanned and dead registrations are pruned. Typed queries prefilter change batches by filter, projection and ordering fields. Interval-tree range dispatch remains a future optimization. Subscription
 result memory is separate from the bounded mailbox.
 
 ViewSubscription adapts typed filtered projections to IncrementalView.
 Equijoins recompute affected join-key buckets; aggregates recompute affected
 groups; top-k maintains ordered keys. Feed gaps rebuild from one coherent
-snapshot. Batch application clones state for error atomicity; memory and
-latency therefore remain proportional to retained state as well as delta.
+snapshot. Batch application validates and coalesces mutations, records an undo journal
+of changed input IDs, stages affected output buckets, and installs them only
+after resource checks. Errors restore touched inputs; no whole-view clone
+is required. Affected buckets may still be large and event delivery may
+materialize the full visible result.

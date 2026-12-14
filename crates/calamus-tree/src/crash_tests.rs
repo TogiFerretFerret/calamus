@@ -157,3 +157,28 @@ fn torn_unpublished_data_does_not_destroy_prior_root() {
     let tree = Tree::recover(SimDevice(disk)).unwrap();
     assert_eq!(tree.get(b"key").unwrap(), Some(vec![1;1500]));
 }
+
+#[test]
+fn segmented_feed_crash_keeps_both_manifest_roots_consistent(){
+    for failure in [Failure::BeforeDataFlush,Failure::TornSuperblock,Failure::AfterMetadataFlush]{
+        let disk=Arc::new(Mutex::new(Disk::default()));
+        let first=vec![(1,vec![7;1000])];
+        let second=vec![(1,vec![7;1000]),(2,vec![8;1000])];
+        {
+            let mut tree=Tree::create_durable(SimDevice(Arc::clone(&disk))).unwrap();
+            tree.insert(b"key".to_vec(),vec![1]).unwrap();
+            tree.publish_feed_segments(Generation(1),Generation(1),b"first",&first).unwrap();
+            tree.insert(b"key".to_vec(),vec![2]).unwrap();
+            {let mut d=disk.lock().unwrap();d.failure=Some(failure);d.flushes=0;}
+            assert!(matches!(tree.publish_feed_segments(Generation(2),Generation(2),b"second",&second),Err(TreeError::PublicationUncertain)));
+        }
+        {let mut d=disk.lock().unwrap();d.failure=None;d.volatile=d.stable.clone();}
+        let tree=Tree::recover(SimDevice(disk)).unwrap();
+        let new=matches!(failure,Failure::AfterMetadataFlush);
+        let (prefix,parts)=if new{(b"second".as_slice(),&second)}else{(b"first".as_slice(),&first)};
+        let mut expected=prefix.to_vec();for (_,bytes) in parts{expected.extend(bytes);}
+        assert_eq!(tree.durable_feed().unwrap(),expected);
+        assert_eq!(tree.get(b"key").unwrap(),Some(vec![if new{2}else{1}]));
+        tree.reclaim().unwrap();
+    }
+}
