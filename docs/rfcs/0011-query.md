@@ -19,3 +19,12 @@ partial results; they are not byte or CPU limits.
 Relational execution offers bounded materialized hash, merge and temporary
 ordered-index equijoins and grouped count, checked i64 sum, min and max.
 Composable RelPlan trees execute over scalar projections. ManagedCollection::index_join probes an actual persistent index, with predicate tracking. An integrated cross-collection optimizer, streaming operators, byte budgets, cardinality statistics, cost planning and order-elision remain future work.
+
+The streaming projection API visits primary-key-ordered visible rows,
+merging snapshot and overlay without materializing the complete range.
+Early stop still registers the full access predicate. Query byte limits
+account encoded candidate data and scalar payloads; arbitrary codec
+allocations, temporary copies and allocator overhead are not fully bounded.
+join_collections chooses a persistent-index probe for small left inputs
+and an unrestricted indexed right input; otherwise hash or merge joins.
+This is a two-collection heuristic, not a general multiway cost optimizer.

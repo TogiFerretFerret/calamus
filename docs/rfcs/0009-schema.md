@@ -28,3 +28,12 @@ compare equal (one owner per complete tuple). A conflicting write cannot
 commit against another owner. Rebuild indexes atomically from tracked
 record/index ranges and increment schema version. Stale handles fail.
 Explicit record/codec migration transforms old records, replaces the descriptor and rebuilds indexes in one overlay. Optional nested records, collection drop and stronger low-level trust-boundary enforcement remain open.
+
+Optional nested records use #[calamus(optional_nested)] and flatten nullable
+child paths. Additional scalar tags: u128 7, i128 8, UUID 9, timestamp 10,
+enum number 11; catalog field kinds 6–10 respectively. u128 is big endian;
+i128 flips the sign bit; UUID uses its raw 16 bytes; timestamps are signed
+Unix microseconds; enum numbers use signed i64 encoding. f32 converts to f64.
+The opt-in protobuf-reflection feature uses Prost descriptor reflection,
+flattens singular nested fields (depth eight), preserves unknown wire fields
+in DynamicMessage and skips repeated/map fields for indexing.

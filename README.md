@@ -46,7 +46,7 @@ See the [typed database guide](docs/typed.md), [RFC index](docs/rfcs/README.md),
 
 ## Development
 
-Rust edition 2024, minimum Rust 1.89; no external runtime dependencies. Loom is a development-only dependency.
+Rust edition 2024, minimum Rust 1.89; no default external runtime dependencies. Optional `protobuf-reflection` enables Prost reflection. Loom is a development-only dependency.
 
 ```sh
 cargo run -p calamus-cli -- demo
@@ -54,6 +54,7 @@ cargo test --workspace
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo bench -p calamus --bench workload
+cargo bench -p calamus --bench scale
 ```
 
 Licensed under [MIT](LICENSE).

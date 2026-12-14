@@ -21,3 +21,9 @@ generation. Schema mismatch is an error requiring resubscription.
 Notifications are pushed; result computation is consumer-driven (recv or
 try_next), not a background thread. Point/prefix selectors use indexed dispatch; broad/range selectors are scanned and dead registrations are pruned. Typed queries prefilter change batches by filter, projection and ordering fields. Incremental typed top-k and joins and interval-tree range dispatch are future optimizations. Subscription
 result memory is separate from the bounded mailbox.
+
+ViewSubscription adapts typed filtered projections to IncrementalView.
+Equijoins recompute affected join-key buckets; aggregates recompute affected
+groups; top-k maintains ordered keys. Feed gaps rebuild from one coherent
+snapshot. Batch application clones state for error atomicity; memory and
+latency therefore remain proportional to retained state as well as delta.

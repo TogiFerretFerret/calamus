@@ -5,7 +5,7 @@ use std::{hint::black_box,sync::{Arc,Barrier},time::{Instant,Duration}};
 fn setting(name:&str,default:usize)->usize{std::env::var(name).ok().and_then(|s|s.parse().ok()).filter(|&n|n>0).unwrap_or(default)}
 fn key(n:usize)->Vec<u8>{let mut k=b"assignment/".to_vec();k.extend((n as u64).to_be_bytes());k}
 fn report(name:&str,mut values:Vec<Duration>){
-    values.sort_unstable();let p=|n|values[(values.len()*n).div_ceil(100)-1].as_secs_f64()*1e6;
+    values.sort_unstable();let p=|n:usize|values[(values.len()*n).div_ceil(100)-1].as_secs_f64()*1e6;
     println!("{name}: n={} p50={:.2}us p95={:.2}us p99={:.2}us",values.len(),p(50),p(95),p(99));
 }
 fn main(){
