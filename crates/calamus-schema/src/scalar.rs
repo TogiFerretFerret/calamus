@@ -2,12 +2,12 @@ use crate::{FieldType, Record};
 use std::{borrow::Cow, cmp::Ordering, marker::PhantomData};
 
 #[derive(Clone, Debug)]
-pub enum Scalar { Null, Bool(bool), U64(u64), I64(i64), F64(f64), String(String), Bytes(Vec<u8>) }
+pub enum Scalar { Null, Bool(bool), U64(u64), I64(i64), F64(f64), String(String), Bytes(Vec<u8>), U128(u128), I128(i128), Uuid([u8;16]), Timestamp(i64), Enum(i32) }
 impl Scalar {
-    fn tag(&self)->u8{match self{Self::Null=>0,Self::Bool(_)=>1,Self::U64(_)=>2,Self::I64(_)=>3,Self::F64(_)=>4,Self::String(_)=>5,Self::Bytes(_)=>6}}
+    fn tag(&self)->u8{match self{Self::Null=>0,Self::Bool(_)=>1,Self::U64(_)=>2,Self::I64(_)=>3,Self::F64(_)=>4,Self::String(_)=>5,Self::Bytes(_)=>6,Self::U128(_)=>7,Self::I128(_)=>8,Self::Uuid(_)=>9,Self::Timestamp(_)=>10,Self::Enum(_)=>11}}
     pub fn kind(&self) -> Option<FieldType> {
         Some(match self { Self::Null => return None, Self::Bool(_) => FieldType::Bool, Self::U64(_) => FieldType::U64,
-            Self::I64(_) => FieldType::I64, Self::F64(_) => FieldType::F64, Self::String(_) => FieldType::String, Self::Bytes(_) => FieldType::Bytes })
+            Self::I64(_) => FieldType::I64, Self::F64(_) => FieldType::F64, Self::String(_) => FieldType::String, Self::Bytes(_) => FieldType::Bytes, Self::U128(_)=>FieldType::U128,Self::I128(_)=>FieldType::I128,Self::Uuid(_)=>FieldType::Uuid,Self::Timestamp(_)=>FieldType::Timestamp,Self::Enum(_)=>FieldType::Enum })
     }
     pub fn encode(&self, out: &mut Vec<u8>) {
         use calamus_key::*;
@@ -19,6 +19,11 @@ impl Scalar {
             Self::F64(v) => { out.push(4); push_f64(out,*v); }
             Self::String(v) => { out.push(5); push_str(out,v); }
             Self::Bytes(v) => { out.push(6); push_bytes(out,v); }
+            Self::U128(v)=>{out.push(7);out.extend(v.to_be_bytes());}
+            Self::I128(v)=>{out.push(8);out.extend(((*v as u128)^(1<<127)).to_be_bytes());}
+            Self::Uuid(v)=>{out.push(9);out.extend(v);}
+            Self::Timestamp(v)=>{out.push(10);push_i64(out,*v);}
+            Self::Enum(v)=>{out.push(11);push_i64(out,i64::from(*v));}
         }
     }
 }
@@ -35,6 +40,11 @@ impl Ord for Scalar {
             (Self::F64(a),Self::F64(b))=>a.total_cmp(b),
             (Self::String(a),Self::String(b))=>a.cmp(b),
             (Self::Bytes(a),Self::Bytes(b))=>a.cmp(b),
+            (Self::U128(a),Self::U128(b))=>a.cmp(b),
+            (Self::I128(a),Self::I128(b))=>a.cmp(b),
+            (Self::Uuid(a),Self::Uuid(b))=>a.cmp(b),
+            (Self::Timestamp(a),Self::Timestamp(b))=>a.cmp(b),
+            (Self::Enum(a),Self::Enum(b))=>a.cmp(b),
             _=>self.tag().cmp(&other.tag()),
         }
     }
@@ -61,6 +71,16 @@ scalar!(i64,I64,|v:&i64|Scalar::I64(*v));
 scalar!(i32,I64,|v:&i32|Scalar::I64(i64::from(*v)));
 scalar!(i16,I64,|v:&i16|Scalar::I64(i64::from(*v)));
 scalar!(i8,I64,|v:&i8|Scalar::I64(i64::from(*v)));
+scalar!(u128,U128,|v:&u128|Scalar::U128(*v));
+scalar!(i128,I128,|v:&i128|Scalar::I128(*v));
+scalar!(f32,F64,|v:&f32|Scalar::F64(f64::from(*v)));
+#[derive(Clone,Copy,Debug,Eq,PartialEq)] pub struct Uuid(pub [u8;16]);
+/// Signed Unix microseconds.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)] pub struct Timestamp(pub i64);
+#[derive(Clone,Copy,Debug,Eq,PartialEq)] pub struct EnumNumber(pub i32);
+scalar!(Uuid,Uuid,|v:&Uuid|Scalar::Uuid(v.0));
+scalar!(Timestamp,Timestamp,|v:&Timestamp|Scalar::Timestamp(v.0));
+scalar!(EnumNumber,Enum,|v:&EnumNumber|Scalar::Enum(v.0));
 scalar!(f64,F64,|v:&f64|Scalar::F64(*v));
 scalar!(String,String,|v:&String|Scalar::String(v.clone()));
 scalar!(Vec<u8>,Bytes,|v:&Vec<u8>|Scalar::Bytes(v.clone()));
@@ -75,4 +95,21 @@ impl<R:Record,T:FieldValue> FieldRef<R,T> {
     pub const fn new(name:&'static str)->Self{Self{name:Cow::Borrowed(name),marker:PhantomData}}
     pub fn path(name:String)->Self{Self{name:Cow::Owned(name),marker:PhantomData}}
     pub fn name(&self)->&str{&self.name}
+}
+
+pub trait OptionalRecord {
+    type Inner:Record;
+    fn optional_field(&self,name:&str)->Option<Scalar>;
+}
+impl<T:Record> OptionalRecord for Option<T>{
+    type Inner=T;
+    fn optional_field(&self,name:&str)->Option<Scalar>{
+        match self{Some(record)=>record.field(name),None=>T::fields().iter().any(|f|f.name==name).then_some(Scalar::Null)}
+    }
+}
+impl Scalar{
+    /// Account scalar payload plus its in-memory representation, not allocator overhead.
+    pub fn memory_bytes(&self)->usize{
+        std::mem::size_of::<Self>().saturating_add(match self{Self::String(v)=>v.len(),Self::Bytes(v)=>v.len(),_=>0})
+    }
 }

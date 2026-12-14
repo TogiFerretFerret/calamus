@@ -33,3 +33,6 @@ calamus-proto.workspace = true
 [[bench]]
 name = "workload"
 harness = false
+
+[features]
+protobuf-reflection = ["calamus-proto/reflection"]

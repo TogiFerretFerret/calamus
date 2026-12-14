@@ -16,6 +16,11 @@ pub enum FieldType {
     F64,
     String,
     Bytes,
+    U128,
+    I128,
+    Uuid,
+    Timestamp,
+    Enum,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -106,4 +111,4 @@ mod tests {
 }
 
 mod scalar;
-pub use scalar::{Scalar, FieldValue, FieldRef};
+pub use scalar::{Scalar, FieldValue, FieldRef, Uuid, Timestamp, EnumNumber, OptionalRecord};

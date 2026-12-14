@@ -168,3 +168,6 @@ impl<T:GeneratedMessage> Codec<T> for GeneratedCodec{
     fn encode(&self,value:&T)->Result<Vec<u8>,Self::Error>{value.encode_message()}
     fn decode(&self,bytes:&[u8])->Result<T,Self::Error>{T::decode_message(bytes)}
 }
+
+#[cfg(feature="reflection")]
+pub mod reflection;

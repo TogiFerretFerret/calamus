@@ -1,0 +1,65 @@
+//! Opt-in Prost reflection. DynamicMessage retains unknown wire fields;
+//! generated types can be converted at the API boundary.
+use calamus_schema::{Field,FieldType,Record,Scalar};
+use calamus_codec::Codec;
+use prost::Message;
+use prost_reflect::{DynamicMessage,Kind,MessageDescriptor,ReflectMessage,Value};
+use std::marker::PhantomData;
+pub struct Reflected<T>{message:DynamicMessage,marker:PhantomData<fn()->T>}
+impl<T:ReflectMessage+Default> Reflected<T>{
+    pub fn from_generated(value:&T)->Self{Self{message:value.transcode_to_dynamic(),marker:PhantomData}}
+    pub fn dynamic(&self)->&DynamicMessage{&self.message}
+    pub fn dynamic_mut(&mut self)->&mut DynamicMessage{&mut self.message}
+}
+fn scalar_kind(kind:Kind)->Option<FieldType>{
+    Some(match kind{
+        Kind::Bool=>FieldType::Bool,
+        Kind::Uint32|Kind::Uint64|Kind::Fixed32|Kind::Fixed64=>FieldType::U64,
+        Kind::Int32|Kind::Int64|Kind::Sint32|Kind::Sint64|Kind::Sfixed32|Kind::Sfixed64=>FieldType::I64,
+        Kind::Float|Kind::Double=>FieldType::F64,
+        Kind::String=>FieldType::String,Kind::Bytes=>FieldType::Bytes,
+        Kind::Enum(_)=>FieldType::Enum,Kind::Message(_)=>return None,
+    })
+}
+fn fields(desc:MessageDescriptor,prefix:&str,nullable:bool,depth:usize,out:&mut Vec<Field>){
+    if depth==0{return}
+    for field in desc.fields(){
+        if field.is_list()||field.is_map(){continue}
+        let name=format!("{prefix}{}",field.name());
+        let nullable=nullable||field.supports_presence();
+        if let Kind::Message(child)=field.kind(){
+            fields(child,&format!("{name}."),nullable,depth-1,out);
+        }else if let Some(kind)=scalar_kind(field.kind()){out.push(Field{name,kind,nullable});}
+    }
+}
+fn extract(message:&DynamicMessage,path:&str)->Option<Scalar>{
+    let (name,rest)=path.split_once('.').map_or((path,None),|(a,b)|(a,Some(b)));
+    let field=message.descriptor().get_field_by_name(name)?;
+    if field.is_list()||field.is_map(){return None}
+    if field.supports_presence()&&!message.has_field(&field){
+        if let Some(rest)=rest{
+            if let Kind::Message(desc)=field.kind(){return extract(&DynamicMessage::new(desc),rest).map(|_|Scalar::Null)}
+            return None
+        }
+        return scalar_kind(field.kind()).map(|_|Scalar::Null)
+    }
+    let value=message.get_field(&field);
+    if let Some(rest)=rest{return match value.as_ref(){Value::Message(child)=>extract(child,rest),_=>None}}
+    Some(match value.as_ref(){
+        Value::Bool(v)=>Scalar::Bool(*v),Value::U32(v)=>Scalar::U64(u64::from(*v)),Value::U64(v)=>Scalar::U64(*v),
+        Value::I32(v)=>Scalar::I64(i64::from(*v)),Value::I64(v)=>Scalar::I64(*v),Value::F32(v)=>Scalar::F64(f64::from(*v)),Value::F64(v)=>Scalar::F64(*v),
+        Value::String(v)=>Scalar::String(v.clone()),Value::Bytes(v)=>Scalar::Bytes(v.to_vec()),Value::EnumNumber(v)=>Scalar::Enum(*v),_=>return None,
+    })
+}
+impl<T:ReflectMessage+Default> Record for Reflected<T>{
+    const NAME:&'static str="Protobuf";
+    fn fields()->Vec<Field>{let mut out=Vec::new();fields(T::default().descriptor(),"",false,8,&mut out);out}
+    fn field(&self,name:&str)->Option<Scalar>{extract(&self.message,name)}
+}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct ReflectionCodec;
+impl<T:ReflectMessage+Default> Codec<Reflected<T>> for ReflectionCodec{
+    type Error=prost::DecodeError;
+    fn encode(&self,value:&Reflected<T>)->Result<Vec<u8>,Self::Error>{Ok(value.message.encode_to_vec())}
+    fn decode(&self,bytes:&[u8])->Result<Reflected<T>,Self::Error>{Ok(Reflected{message:DynamicMessage::decode(T::default().descriptor(),bytes)?,marker:PhantomData})}
+}

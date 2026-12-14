@@ -19,7 +19,7 @@ impl Descriptor {
         if self.version==0||self.codec.is_empty(){return Err(CatalogFailure::Invalid)}
         let mut out=b"CAT1".to_vec();out.extend_from_slice(&self.version.to_le_bytes());
         put(&mut out,&self.schema.name)?;put(&mut out,&self.codec)?;count(&mut out,self.schema.fields.len())?;
-        for f in &self.schema.fields{put(&mut out,&f.name)?;out.push(match f.kind{FieldType::Bool=>0,FieldType::U64=>1,FieldType::I64=>2,FieldType::F64=>3,FieldType::String=>4,FieldType::Bytes=>5});out.push(u8::from(f.nullable));}
+        for f in &self.schema.fields{put(&mut out,&f.name)?;out.push(match f.kind{FieldType::Bool=>0,FieldType::U64=>1,FieldType::I64=>2,FieldType::F64=>3,FieldType::String=>4,FieldType::Bytes=>5,FieldType::U128=>6,FieldType::I128=>7,FieldType::Uuid=>8,FieldType::Timestamp=>9,FieldType::Enum=>10});out.push(u8::from(f.nullable));}
         count(&mut out,self.schema.indexes.len())?;
         for i in &self.schema.indexes{put(&mut out,&i.name)?;out.push(u8::from(i.unique));count(&mut out,i.fields.len())?;for f in &i.fields{put(&mut out,f)?;}}
         Ok(out)
@@ -28,7 +28,7 @@ impl Descriptor {
         if take(&mut b,4)?!=b"CAT1"{return Err(CatalogFailure::Corrupt)}
         let version=u64::from_le_bytes(take(&mut b,8)?.try_into().unwrap());
         let name=string(&mut b)?;let codec=string(&mut b)?;let mut fields=Vec::new();
-        for _ in 0..number(&mut b)?{let name=string(&mut b)?;let kind=match take(&mut b,1)?[0]{0=>FieldType::Bool,1=>FieldType::U64,2=>FieldType::I64,3=>FieldType::F64,4=>FieldType::String,5=>FieldType::Bytes,_=>return Err(CatalogFailure::Corrupt)};fields.push(Field{name,kind,nullable:boolean(&mut b)?});}
+        for _ in 0..number(&mut b)?{let name=string(&mut b)?;let kind=match take(&mut b,1)?[0]{0=>FieldType::Bool,1=>FieldType::U64,2=>FieldType::I64,3=>FieldType::F64,4=>FieldType::String,5=>FieldType::Bytes,6=>FieldType::U128,7=>FieldType::I128,8=>FieldType::Uuid,9=>FieldType::Timestamp,10=>FieldType::Enum,_=>return Err(CatalogFailure::Corrupt)};fields.push(Field{name,kind,nullable:boolean(&mut b)?});}
         let mut indexes=Vec::new();
         for _ in 0..number(&mut b)?{let name=string(&mut b)?;let unique=boolean(&mut b)?;let mut fields=Vec::new();for _ in 0..number(&mut b)?{fields.push(string(&mut b)?);}indexes.push(Index{name,fields,unique});}
         let d=Self{schema:Schema{name,fields,indexes},version,codec};

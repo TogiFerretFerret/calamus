@@ -109,3 +109,15 @@ fn nested_fields_and_reserved_namespace(){
     assert!(matches!(tx.put(MANAGED_PREFIX.to_vec(),vec![1]),Err(TxnError::ReservedNamespace)));
     assert!(matches!(tx.delete(MANAGED_PREFIX),Err(TxnError::ReservedNamespace)));
 }
+
+#[derive(CalamusRecord)]
+struct OptionalOuter{#[calamus(optional_nested)] meta:Option<Nested>,timestamp:calamus::schema::Timestamp,wide:i128}
+#[test]
+fn optional_nested_and_extended_scalars(){
+    use calamus::expr::FieldPredicate;
+    let row=OptionalOuter{meta:None,timestamp:calamus::schema::Timestamp(-1),wide:i128::MIN};
+    assert_eq!(row.field("meta.due"),Some(Scalar::Null));
+    assert!(OptionalOuter::field_meta(Nested::field_due()).eq(None).into_predicate().matches(&row));
+    assert!(OptionalOuter::fields().iter().find(|f|f.name=="meta.due").unwrap().nullable);
+    let mut a=Vec::new();let mut b=Vec::new();Scalar::I128(i128::MIN).encode(&mut a);Scalar::I128(0).encode(&mut b);assert!(a<b);
+}

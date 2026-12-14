@@ -38,12 +38,20 @@ pub fn derive_record(input:TokenStream)->TokenStream{
                     if matches!(attr.next(),Some(TokenTree::Ident(id)) if id.to_string()=="calamus"){
                         let Some(TokenTree::Group(args))=attr.next() else{return error("expected #[calamus(nested)] or #[calamus(skip)]")};
                         let arg=args.stream().to_string();
-                        if arg!="nested"&&arg!="skip"{return error("unknown calamus attribute")}
+                        if arg!="nested"&&arg!="optional_nested"&&arg!="skip"{return error("unknown calamus attribute")}
                         mode=Some(arg);
                     }
                 }
             }
             if mode.as_deref()==Some("skip"){continue}
+            if mode.as_deref()==Some("optional_nested"){
+                let prefix=format!("{literal}.");
+                let inner=format!("<{ty} as ::calamus::schema::OptionalRecord>::Inner");
+                nested.push_str(&format!("fields.extend(<{inner} as ::calamus::schema::Record>::fields().into_iter().map(|mut f|{{f.name=format!(\"{{}}{{}}\",{prefix:?},f.name);f.nullable=true;f}}));"));
+                nested_get.push_str(&format!("if let Some(child)=name.strip_prefix({prefix:?}){{return ::calamus::schema::OptionalRecord::optional_field(&self.{field},child);}}"));
+                methods.push_str(&format!("pub fn field_{literal}<T: ::calamus::schema::FieldValue>(child: ::calamus::schema::FieldRef<{inner},T>)->::calamus::schema::FieldRef<Self,Option<T>>{{::calamus::schema::FieldRef::path(format!(\"{{}}{{}}\",{prefix:?},child.name()))}}"));
+                continue;
+            }
             if mode.as_deref()==Some("nested"){
                 let prefix=format!("{literal}.");
                 nested.push_str(&format!("fields.extend(<{ty} as ::calamus::schema::Record>::fields().into_iter().map(|mut f|{{f.name=format!(\"{{}}{{}}\",{prefix:?},f.name);f}}));"));
