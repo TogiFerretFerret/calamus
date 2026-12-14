@@ -59,3 +59,24 @@ mod tests{
         assert_eq!(join(&left,&right,0,0,JoinKind::Hash,2),Err(RelError::Budget));
     }
 }
+
+/// Composable logical relational plan over named projected input relations.
+#[derive(Clone,Debug)]
+pub enum RelPlan{
+    Input(usize),
+    Join{left:Box<Self>,right:Box<Self>,left_column:usize,right_column:usize,kind:JoinKind},
+    Aggregate{input:Box<Self>,group:Vec<usize>,ops:Vec<Aggregate>},
+    Project{input:Box<Self>,columns:Vec<usize>},
+    Distinct(Box<Self>),
+    Limit{input:Box<Self>,count:usize},
+}
+pub fn execute_relation(plan:&RelPlan,inputs:&[Relation],budget:usize)->Result<Relation,RelError>{
+    match plan{
+        RelPlan::Input(i)=>{let rows=inputs.get(*i).ok_or(RelError::InvalidColumn)?;if rows.len()>budget{return Err(RelError::Budget)}Ok(rows.clone())}
+        RelPlan::Join{left,right,left_column,right_column,kind}=>join(&execute_relation(left,inputs,budget)?,&execute_relation(right,inputs,budget)?,*left_column,*right_column,*kind,budget),
+        RelPlan::Aggregate{input,group,ops}=>aggregate(&execute_relation(input,inputs,budget)?,group,ops,budget),
+        RelPlan::Project{input,columns}=>execute_relation(input,inputs,budget)?.into_iter().map(|r|columns.iter().map(|&i|r.get(i).cloned().ok_or(RelError::InvalidColumn)).collect()).collect(),
+        RelPlan::Distinct(input)=>{let mut seen=std::collections::BTreeSet::new();let mut rows=execute_relation(input,inputs,budget)?;rows.retain(|r|seen.insert(r.clone()));Ok(rows)}
+        RelPlan::Limit{input,count}=>{let mut rows=execute_relation(input,inputs,budget)?;rows.truncate(*count);Ok(rows)}
+    }
+}

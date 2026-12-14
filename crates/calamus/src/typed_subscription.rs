@@ -16,7 +16,35 @@ impl<R:Record,C:Codec<R>> TypedSubscription<R,C>{
     fn first(&mut self)->Option<TypedEvent>{if !self.initial{return None}self.initial=false;Some(TypedEvent::Snapshot{generation:self.generation,rows:self.rows.clone()})}
     fn refresh(&mut self)->Result<Option<TypedEvent>,ManagedError<C::Error>>{
         let tx=self.db.begin()?;let to=tx.generation();if to==self.generation{return Ok(None)}
-        let reset=matches!(self.db.changes_since(self.generation)?,ChangeFeed::ResetRequired{..});
+        let feed=self.db.changes_since(self.generation)?;
+        let reset=matches!(&feed,ChangeFeed::ResetRequired{..});
+        // Skip query execution when every record mutation preserves the
+        // filter, ordering and projected fields. Inserts/deletes and schema
+        // changes conservatively invalidate. Only examine visible batches.
+        if let ChangeFeed::Batches(batches)=feed{
+            let spec=self.query.spec();
+            let mut fields:std::collections::BTreeSet<String>=spec.projection.iter().cloned().collect();
+            if fields.is_empty(){fields.extend(self.collection.descriptor().schema.fields.iter().map(|f|f.name.clone()));}
+            fields.extend(spec.order.iter().map(|o|o.field.clone()));
+            fn used(p:&crate::expr::Predicate,fields:&mut std::collections::BTreeSet<String>){
+                use crate::expr::Predicate;
+                match p{Predicate::Compare{field,..}=>{fields.insert(field.clone());},Predicate::And(a,b)|Predicate::Or(a,b)=>{used(a,fields);used(b,fields);},Predicate::Not(a)=>used(a,fields),Predicate::True=>{}}
+            }
+            used(&spec.predicate,&mut fields);
+            let prefix=self.collection.descriptor().record_prefix();let catalog=self.collection.descriptor().catalog_key();
+            let mut relevant=false;
+            'changes:for batch in batches.into_iter().filter(|b|b.generation<=to){
+                for change in batch.changes{
+                    if change.key==catalog{relevant=true;break 'changes}
+                    if !change.key.starts_with(&prefix){continue}
+                    if let (Some(before),Some(after))=(change.before,change.after){
+                        let a=self.collection.decode(&before)?;let b=self.collection.decode(&after)?;
+                        if fields.iter().any(|f|a.field(f)!=b.field(f)){relevant=true;break 'changes}
+                    }else{relevant=true;break 'changes}
+                }
+            }
+            if !relevant{self.generation=to;return Ok(None)}
+        }
         let rows=self.collection.project(&tx,&self.query)?;tx.abort();
         let from=self.delivered;self.generation=to;let changed=self.rows!=rows;self.rows=rows;
         if reset||changed{self.delivered=to;}

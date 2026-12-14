@@ -18,7 +18,4 @@ partial results; they are not byte or CPU limits.
 
 Relational execution offers bounded materialized hash, merge and temporary
 ordered-index equijoins and grouped count, checked i64 sum, min and max.
-These are composable operators on scalar projections, not yet an integrated
-multi-collection relational optimizer. A true persistent-index nested-loop
-join, streaming operators, byte budgets, cardinality statistics, cost
-planning and order-elision are remaining optimizations.
+Composable RelPlan trees execute over scalar projections. ManagedCollection::index_join probes an actual persistent index, with predicate tracking. An integrated cross-collection optimizer, streaming operators, byte budgets, cardinality statistics, cost planning and order-elision remain future work.

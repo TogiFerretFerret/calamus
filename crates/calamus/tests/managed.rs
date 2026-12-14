@@ -65,3 +65,30 @@ fn typed_push_projection_suppresses_irrelevant_fields_and_tracks_delivery(){
     let mut tx=db.begin().unwrap();c.put(&mut tx,b"a",&Item{due:2,course:"math".into(),done:true}).unwrap();tx.commit().unwrap();
     assert_eq!(sub.recv().unwrap(),TypedEvent::Replacement{from:Generation(1),to:Generation(3),rows:vec![vec![Scalar::I64(2)]]});
 }
+
+#[derive(CalamusRecord,Debug,PartialEq)]
+struct NewItem{due:i64,course:String,done:bool,priority:Option<u64>}
+#[derive(Clone,Copy)]
+struct NewCodec;
+impl Codec<NewItem> for NewCodec{
+    type Error=();
+    fn encode(&self,r:&NewItem)->Result<Vec<u8>,()>{let mut out=r.priority.unwrap_or(u64::MAX).to_le_bytes().to_vec();out.extend(ItemCodec.encode(&Item{due:r.due,course:r.course.clone(),done:r.done})?);Ok(out)}
+    fn decode(&self,b:&[u8])->Result<NewItem,()>{if b.len()<8{return Err(())}let p=u64::from_le_bytes(b[..8].try_into().map_err(|_|())?);let r=ItemCodec.decode(&b[8..])?;Ok(NewItem{due:r.due,course:r.course,done:r.done,priority:(p!=u64::MAX).then_some(p)})}
+}
+#[test]
+fn record_migration_and_persistent_index_join(){
+    let db=Database::default();let mut tx=db.begin().unwrap();
+    let c=ManagedCollection::create(&mut tx,"items","item-v1",ItemCodec,vec![unique()]).unwrap();
+    for n in 0..3i64{c.put(&mut tx,&n.to_be_bytes(),&Item{due:n,course:"math".into(),done:false}).unwrap();}
+    tx.commit().unwrap();
+    let mut tx=db.begin().unwrap();
+    let c=c.migrate(&mut tx,"item-v2",NewCodec,vec![unique()],|r|Ok(NewItem{due:r.due,course:r.course,done:r.done,priority:Some(1)})).unwrap();
+    assert_eq!(c.descriptor().version,2);
+    assert_eq!(c.scan(&tx).unwrap().len(),3);
+    let joined=c.index_join(&tx,&[vec![Scalar::String("math".into())]],0,"course_due",&["due".into()],10).unwrap();
+    assert_eq!(joined.len(),3);
+    assert_eq!(joined[0],vec![Scalar::String("math".into()),Scalar::I64(0)]);
+    tx.commit().unwrap();
+    let tx=db.begin().unwrap();assert!(ManagedCollection::open(&tx,"items","item-v1",ItemCodec).is_err());
+    assert_eq!(c.scan(&tx).unwrap()[0].1.priority,Some(1));
+}

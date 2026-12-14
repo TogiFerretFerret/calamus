@@ -19,7 +19,5 @@ projections suppress delivery; replacement events refer to last delivered
 generation. Schema mismatch is an error requiring resubscription.
 
 Notifications are pushed; result computation is consumer-driven (recv or
-try_next), not a background thread. Registry matching currently scans
-subscriptions. Field-level prefilter, incremental typed top-k and joins,
-and indexed dependency dispatch are future optimizations. Subscription
+try_next), not a background thread. Point/prefix selectors use indexed dispatch; broad/range selectors are scanned and dead registrations are pruned. Typed queries prefilter change batches by filter, projection and ordering fields. Incremental typed top-k and joins and interval-tree range dispatch are future optimizations. Subscription
 result memory is separate from the bounded mailbox.

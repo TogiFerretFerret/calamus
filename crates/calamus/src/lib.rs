@@ -9,7 +9,7 @@ mod typed_query;
 mod typed_subscription;
 pub use typed_subscription::{TypedSubscription, TypedEvent};
 pub use typed_query::ProjectedRow;
-pub use managed::{ManagedCollection, ManagedError, RecordRows};
+pub use managed::{ManagedCollection, ManagedError, MigrationError, RecordRows};
 pub use collection::{Collection, CollectionError};
 
 pub use calamus_alloc as alloc;

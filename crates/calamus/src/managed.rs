@@ -5,6 +5,8 @@ use std::{collections::BTreeMap,marker::PhantomData};
 pub enum ManagedError<E>{Codec(E),Catalog(CatalogFailure),Transaction(TxnError),Schema,Unique(String),Corrupt,Limit}
 impl<E> From<TxnError> for ManagedError<E>{fn from(e:TxnError)->Self{Self::Transaction(e)}}
 impl<E> From<CatalogFailure> for ManagedError<E>{fn from(e:CatalogFailure)->Self{Self::Catalog(e)}}
+#[derive(Debug)]
+pub enum MigrationError<A,B>{Old(ManagedError<A>),New(ManagedError<B>)}
 pub type RecordRows<R> = Vec<(Vec<u8>, R)>;
 pub struct ManagedCollection<R,C>{pub(crate) descriptor:Descriptor,pub(crate) codec:C,marker:PhantomData<fn()->R>}
 impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
@@ -84,6 +86,33 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
             }
         }
         writes.insert(self.descriptor.catalog_key(),Some(bytes));tx.apply_batch(writes)?;Ok(self)
+    }
+    /// Atomically transform records and rebuild all indexes with a new
+    /// descriptor/codec. The caller supplies an explicit transformation.
+    pub fn migrate<N:Record,D:Codec<N>>(self,tx:&mut Transaction,codec_id:&str,codec:D,indexes:Vec<Index>,
+        mut transform:impl FnMut(R)->Result<N,D::Error>) -> Result<ManagedCollection<N,D>,MigrationError<C::Error,D::Error>> {
+        let rows=self.scan(tx).map_err(MigrationError::Old)?;
+        let mut writes=BTreeMap::new();
+        for index in &self.descriptor.schema.indexes{
+            for (k,_) in tx.prefix(&self.descriptor.index_prefix(&index.name)).map_err(ManagedError::from).map_err(MigrationError::Old)?{writes.insert(k,None);}
+        }
+        let version=self.descriptor.version.checked_add(1).ok_or(MigrationError::Old(ManagedError::Schema))?;
+        let next=ManagedCollection{descriptor:Descriptor{schema:Schema{name:self.descriptor.schema.name.clone(),fields:N::fields(),indexes},version,codec:codec_id.into()},codec,marker:PhantomData};
+        let descriptor=next.descriptor.encode().map_err(ManagedError::from).map_err(MigrationError::New)?;
+        for (id,old) in rows{
+            let record=transform(old).map_err(ManagedError::Codec).map_err(MigrationError::New)?;
+            next.validate(&record).map_err(MigrationError::New)?;
+            let bytes=next.codec.encode(&record).map_err(ManagedError::Codec).map_err(MigrationError::New)?;
+            for index in &next.descriptor.schema.indexes{
+                let k=next.index_key(&record,index,&id).map_err(MigrationError::New)?;
+                if index.unique&&writes.get(&k).is_some_and(Option::is_some){return Err(MigrationError::New(ManagedError::Unique(index.name.clone())))}
+                writes.insert(k,Some(id.clone()));
+            }
+            writes.insert(next.descriptor.record_key(&id),Some(bytes));
+        }
+        writes.insert(next.descriptor.catalog_key(),Some(descriptor));
+        tx.apply_batch(writes).map_err(ManagedError::from).map_err(MigrationError::New)?;
+        Ok(next)
     }
     pub fn index_tuple_prefix(&self,index:&Index,values:&[Scalar])->Vec<u8>{
         let mut k=self.descriptor.index_prefix(&index.name);for v in values{v.encode(&mut k);}k

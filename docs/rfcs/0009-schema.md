@@ -30,5 +30,4 @@ and atomically stages primary and secondary mutations. Unique nulls
 compare equal (one owner per complete tuple). A conflicting write cannot
 commit against another owner. Rebuild indexes atomically from tracked
 record/index ranges and increment schema version. Stale handles fail.
-General record-shape/codec migration, automatic nested derive, collection
-drop and stronger raw namespace enforcement remain open.
+Explicit record/codec migration transforms old records, replaces the descriptor and rebuilds indexes in one overlay. Automatic nested derive, collection drop and stronger raw namespace enforcement remain open.

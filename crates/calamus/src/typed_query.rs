@@ -65,3 +65,31 @@ fn index_ids(tx:&Transaction,access:&IndexAccess,budget:usize)->Result<BTreeSet<
         IndexAccess::Scan=>Err(crate::TxnError::InvalidRange),
     }
 }
+
+impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
+    /// Persistent-index nested-loop equijoin. Left rows contain projected
+    /// scalar values. The right index's first field is probed for each left
+    /// key, with the full predicate and primary fetch tracked transactionally.
+    pub fn index_join(&self,tx:&Transaction,left:&[ProjectedRow],left_column:usize,index_name:&str,
+        right_fields:&[String],budget:usize)->Result<Vec<ProjectedRow>,ManagedError<C::Error>>{
+        PersistentCatalog::require(tx,&self.descriptor)?;
+        if left.len()>budget{return Err(ManagedError::Limit)}
+        let index=self.descriptor.schema.indexes.iter().find(|i|i.name==index_name).ok_or(ManagedError::Schema)?;
+        let field=self.descriptor.schema.fields.iter().find(|f|f.name==index.fields[0]).ok_or(ManagedError::Schema)?;
+        if right_fields.iter().any(|name|!self.descriptor.schema.fields.iter().any(|f|f.name==*name)){return Err(ManagedError::Schema)}
+        let mut result=Vec::new();
+        for row in left{
+            let value=row.get(left_column).ok_or(ManagedError::Schema)?;
+            if match value.kind(){None=>!field.nullable,Some(k)=>k!=field.kind}{continue}
+            let prefix=self.index_tuple_prefix(index,std::slice::from_ref(value));
+            for (_,id) in tx.prefix_bounded(&prefix,budget.saturating_sub(result.len()))?{
+                let record=self.get(tx,&id)?.ok_or(ManagedError::Corrupt)?;
+                if record.field(&field.name).as_ref()!=Some(value){return Err(ManagedError::Corrupt)}
+                let mut joined=row.clone();
+                for name in right_fields{joined.push(record.field(name).ok_or(ManagedError::Schema)?);}
+                result.push(joined);
+            }
+        }
+        Ok(result)
+    }
+}
