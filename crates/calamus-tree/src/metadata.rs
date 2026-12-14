@@ -28,7 +28,7 @@ impl Metadata {
         if count > 65536 || count > (bytes.len()-8)/16 { return Err(TreeError::Corrupt("metadata extent count")); }
         let mut extents = Vec::with_capacity(count);
         let mut end = PageId(2);
-        for entry in bytes[8..8+16*count].chunks_exact(16) {
+        for entry in bytes[8..8+16*count].as_chunks::<16>().0.iter() {
             let extent = Extent { start: PageId(u64::from_le_bytes(entry[..8].try_into().unwrap())), len: u64::from_le_bytes(entry[8..].try_into().unwrap()) };
             if extent.start < end || extent.len == 0 { return Err(TreeError::Corrupt("metadata extent order")); }
             end = extent.end().ok_or(TreeError::Corrupt("metadata extent overflow"))?;

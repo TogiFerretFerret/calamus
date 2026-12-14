@@ -6,6 +6,8 @@
 
 mod history;
 mod group;
+mod mvsg;
+pub use mvsg::Isolation;
 pub use group::GroupStats;
 pub use history::{Change, ChangeBatch, ChangeFeed, ConflictKind, Dependency, DependencyKind, HistoryStats};
 
@@ -31,6 +33,8 @@ struct State {
     current: Snapshot,
     history: History,
     pins: PinRegistry,
+    scheduler: Option<mvsg::Scheduler>,
+    event: u64,
 }
 
 #[derive(Clone, Default)]
@@ -38,6 +42,7 @@ pub struct Database {
     state: Arc<Mutex<State>>,
     queue: Arc<group::Coordinator>,
     durable: bool,
+    isolation: Isolation,
 }
 
 #[derive(Debug)]
@@ -48,6 +53,7 @@ pub enum TxnError {
     InvalidRange,
     FutureGeneration,
     GroupPublication { uncertain: bool, detail: String },
+    SerializationCycle { transaction: u64 },
     Tree(TreeError),
 }
 
@@ -60,6 +66,7 @@ pub struct Transaction {
     snapshot: Snapshot,
     // Pin is acquired atomically with snapshot and remains live through commit.
     pin: Pin,
+    id: u64,
     reads: Mutex<ReadSet>,
     writes: BTreeMap<Key, Option<Value>>,
 }
@@ -67,12 +74,16 @@ pub struct Transaction {
 impl Database {
     /// Attach an exclusively owned tree; durable trees publish before commit returns.
     pub fn from_tree(tree: Tree) -> Result<Self, TxnError> {
+        Self::with_isolation(tree, Isolation::CommitOrder)
+    }
+
+    pub fn with_isolation(tree: Tree, isolation: Isolation) -> Result<Self, TxnError> {
         let durable = tree.durable_generation()?;
         let generation = durable.unwrap_or(Generation(0));
         let history = History::restore_feed(generation, &tree.durable_feed()?)?;
         Ok(Self { state: Arc::new(Mutex::new(State {
-            current: Snapshot { generation, tree }, history, pins: PinRegistry::default(),
-        })), queue: Arc::new(group::Coordinator::default()), durable: durable.is_some() })
+            current: Snapshot { generation, tree }, history, pins: PinRegistry::default(), scheduler: (isolation == Isolation::ExperimentalMvsg).then(mvsg::Scheduler::default), event: 0,
+        })), queue: Arc::new(group::Coordinator::default()), durable: durable.is_some(), isolation })
     }
 
     pub fn create_file(path: impl AsRef<std::path::Path>) -> Result<Self, TxnError> {
@@ -96,10 +107,17 @@ impl Database {
     pub fn begin(&self) -> Result<Transaction, TxnError> {
         let mut state = self.state.lock().map_err(|_| TxnError::Poisoned)?;
         state.current.tree.ensure_usable()?;
+        state.prune();
         let snapshot = state.current.clone();
         let pin = state.pins.pin(snapshot.generation);
-        state.prune();
-        Ok(Transaction { db: self.clone(), snapshot, pin, reads: Mutex::new(ReadSet::default()), writes: BTreeMap::new() })
+        state.event = state.event.checked_add(1).ok_or(TxnError::GenerationExhausted)?;
+        let id = state.event;
+        Ok(Transaction { db: self.clone(), snapshot, pin, id, reads: Mutex::new(ReadSet::default()), writes: BTreeMap::new() })
+    }
+
+    pub fn experimental_order(&self) -> Result<Option<Vec<u64>>, TxnError> {
+        let state = self.state.lock().map_err(|_| TxnError::Poisoned)?;
+        Ok(state.scheduler.as_ref().map(mvsg::Scheduler::order))
     }
 
     /// Validation history is bounded by the oldest active transaction, not by
@@ -131,6 +149,9 @@ impl State {
     fn prune(&mut self) {
         let cutoff = self.pins.oldest().unwrap_or(self.current.generation);
         self.history.prune(cutoff);
+        if self.pins.oldest().is_none() && let Some(scheduler) = &mut self.scheduler {
+            *scheduler = mvsg::Scheduler::default();
+        }
     }
 }
 
@@ -191,9 +212,9 @@ impl Transaction {
     pub fn abort(self) {}
 
     pub fn commit(self) -> Result<Generation, TxnError> {
-        let Self { db, snapshot, pin, reads, writes } = self;
+        let Self { db, snapshot, pin, id, reads, writes } = self;
         let base = snapshot.generation;
-        if writes.is_empty() {
+        if writes.is_empty() && db.isolation == Isolation::CommitOrder {
             let mut state = db.state.lock().map_err(|_| TxnError::Poisoned)?;
             state.current.tree.ensure_usable()?;
             drop(pin);
@@ -201,7 +222,7 @@ impl Transaction {
             return Ok(base);
         }
         let reads = reads.into_inner().map_err(|_| TxnError::Poisoned)?;
-        db.submit(group::Pending { base, pin, reads, writes })
+        db.submit(group::Pending { base, pin, id, reads, writes })
     }
 }
 

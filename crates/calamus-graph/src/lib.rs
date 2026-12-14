@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone)]
 pub struct DiGraph<N: Ord + Copy> {
     edges: BTreeMap<N, BTreeSet<N>>,
 }
@@ -104,5 +105,52 @@ mod tests {
         assert_eq!(g.try_add_acyclic(3, 4), Err(Cycle));
         assert!(g.remove_edge(2, 1));
         assert_eq!(g.topological_order(), Some(vec![1, 2]));
+    }
+}
+
+/** A graph whose invariant is acyclicity. Inserting a set of edges is atomic:
+ * reachability is searched only from each proposed destination, not by
+ * recomputing a complete topological sort on every edge. */
+#[derive(Clone)]
+pub struct IncrementalDag<N: Ord + Copy> {
+    graph: DiGraph<N>,
+}
+impl<N: Ord + Copy> Default for IncrementalDag<N> {
+    fn default() -> Self { Self { graph: DiGraph::default() } }
+}
+impl<N: Ord + Copy> IncrementalDag<N> {
+    pub fn insert(&mut self, node: N, edges: impl IntoIterator<Item = (N,N)>) -> Result<(), Cycle> {
+        // The public operation adds only the new node plus edges between
+        // known nodes. Rejecting the set rolls back all inserted edges.
+        if self.graph.edges.contains_key(&node) { return Err(Cycle); }
+        self.graph.add_node(node);
+        let mut added = Vec::new();
+        for (from,to) in edges {
+            if !self.graph.edges.contains_key(&from) || !self.graph.edges.contains_key(&to)
+                || from == to || self.graph.reachable(to,from) {
+                for (a,b) in added { self.graph.remove_edge(a,b); }
+                self.graph.edges.remove(&node);
+                return Err(Cycle);
+            }
+            if self.graph.add_edge(from,to) { added.push((from,to)); }
+        }
+        Ok(())
+    }
+    pub fn order(&self) -> Vec<N> { self.graph.topological_order().expect("DAG invariant") }
+    pub fn reachable(&self, from: N, to: N) -> bool { self.graph.reachable(from,to) }
+}
+#[cfg(test)]
+mod incremental_tests {
+    use super::*;
+    #[test]
+    fn backward_edges_and_atomic_rollback() {
+        let mut g = IncrementalDag::default();
+        g.insert(1, []).unwrap();
+        g.insert(2, [(2,1)]).unwrap();
+        assert_eq!(g.order(), vec![2,1]);
+        assert_eq!(g.insert(3, [(1,3),(3,2)]), Err(Cycle));
+        assert_eq!(g.order(), vec![2,1]);
+        g.insert(3, [(3,2)]).unwrap();
+        assert!(g.reachable(3,1));
     }
 }

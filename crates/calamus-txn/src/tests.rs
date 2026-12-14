@@ -212,3 +212,92 @@ fn exhaustive_two_writer_read_write_histories() {
         }
     }
 }
+
+fn graph_db() -> Database {
+    Database::with_isolation(Tree::default(), Isolation::ExperimentalMvsg).unwrap()
+}
+
+#[test]
+fn mvsg_accepts_a_backward_serial_order_rejected_by_occ() {
+    for isolation in [Isolation::CommitOrder, Isolation::ExperimentalMvsg] {
+        let db = Database::with_isolation(Tree::default(), isolation).unwrap();
+        put(&db, b"x", b"old");
+        let anchor = db.begin().unwrap();
+        let mut a = db.begin().unwrap();
+        let mut b = db.begin().unwrap();
+        assert_eq!(a.get(b"x").unwrap(), Some(b"old".to_vec()));
+        a.put(b"y".to_vec(), b"derived".to_vec()).unwrap();
+        b.put(b"x".to_vec(), b"new".to_vec()).unwrap();
+        b.commit().unwrap();
+        let result = a.commit();
+        if isolation == Isolation::ExperimentalMvsg {
+            assert!(result.is_ok());
+            let order = db.experimental_order().unwrap().unwrap();
+            assert_eq!(order.len(), 2);
+            assert!(order[0] < order[1]); // begin order A then B, reverse of commit order
+        } else {
+            assert!(matches!(result, Err(TxnError::Conflict { .. })));
+        }
+        anchor.abort();
+    }
+}
+
+#[test]
+fn mvsg_rejects_write_skew_and_read_only_cycle() {
+    let db = graph_db();
+    let mut a = db.begin().unwrap();
+    let mut b = db.begin().unwrap();
+    assert!(a.prefix(b"block/").unwrap().is_empty());
+    assert!(b.prefix(b"block/").unwrap().is_empty());
+    a.put(b"block/a".to_vec(), vec![1]).unwrap();
+    b.put(b"block/b".to_vec(), vec![2]).unwrap();
+    a.commit().unwrap();
+    assert!(matches!(b.commit(), Err(TxnError::SerializationCycle { .. })));
+
+    let db = graph_db();
+    put(&db, b"x", b"old");
+    let mut a = db.begin().unwrap();
+    assert_eq!(a.get(b"x").unwrap(), Some(b"old".to_vec()));
+    a.put(b"y".to_vec(), b"new".to_vec()).unwrap();
+    put(&db, b"x", b"new");
+    let r = db.begin().unwrap();
+    assert_eq!(r.get(b"x").unwrap(), Some(b"new".to_vec()));
+    assert_eq!(r.get(b"y").unwrap(), None);
+    r.commit().unwrap();
+    assert!(matches!(a.commit(), Err(TxnError::SerializationCycle { .. })));
+}
+
+#[test]
+fn exhaustive_three_writer_mvsg_histories_have_serial_witness() {
+    let orders = [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
+    for pattern in 0..64u8 {
+        for order in orders {
+            let db = graph_db();
+            let anchor = db.begin().unwrap();
+            let mut txs: Vec<_> = (0..3).map(|_| Some(db.begin().unwrap())).collect();
+            let mut reads = [0u8;3];
+            let mut writes = [0u8;3];
+            for i in 0..3 {
+                reads[i] = (pattern >> (2*i)) & 1;
+                writes[i] = (pattern >> (2*i+1)) & 1;
+                let tx = txs[i].as_mut().unwrap();
+                assert_eq!(tx.get(&[reads[i]]).unwrap(), None);
+                assert_eq!(tx.put(vec![writes[i]],vec![i as u8+1]).unwrap(),None);
+            }
+            let mut accepted = [false;3];
+            for i in order { accepted[i] = txs[i].take().unwrap().commit().is_ok(); }
+            let actual = db.snapshot().unwrap().tree().scan().collect::<Result<Vec<_>,_>>().unwrap();
+            let witness = orders.iter().any(|order| {
+                let mut model = BTreeMap::<Vec<u8>,Vec<u8>>::new();
+                for &i in order {
+                    if !accepted[i] { continue; }
+                    if model.contains_key(&vec![reads[i]]) || model.contains_key(&vec![writes[i]]) { return false; }
+                    model.insert(vec![writes[i]],vec![i as u8+1]);
+                }
+                model.into_iter().collect::<Vec<_>>() == actual
+            });
+            assert!(witness, "pattern={pattern}, order={order:?}, accepted={accepted:?}");
+            anchor.abort();
+        }
+    }
+}

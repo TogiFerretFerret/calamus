@@ -29,7 +29,7 @@ pub(crate) struct ReadSet {
 }
 
 impl ReadSet {
-    fn touches(&self, key: &[u8]) -> bool {
+    pub(crate) fn touches(&self, key: &[u8]) -> bool {
         self.points.contains(key) || self.ranges.iter().any(|range| range.contains(key))
     }
 }

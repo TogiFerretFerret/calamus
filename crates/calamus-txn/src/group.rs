@@ -9,6 +9,7 @@ type Reply = mpsc::Sender<Result<Generation, TxnError>>;
 pub(crate) struct Pending {
     pub base: Generation,
     pub pin: Pin,
+    pub id: u64,
     pub reads: ReadSet,
     pub writes: BTreeMap<Key, Option<Value>>,
 }
@@ -83,11 +84,14 @@ impl Database {
         // The queue excludes other publishing leaders. Begin/snapshot may
         // continue against the previous committed root during materialization.
         let staged = (|| {
-            let state = self.state.lock().map_err(|_| TxnError::Poisoned)?;
+            let mut state = self.state.lock().map_err(|_| TxnError::Poisoned)?;
             state.current.tree.ensure_usable()?;
-            Ok::<_, TxnError>((state.current.clone(), state.history.clone()))
+            // Reserving the end event before I/O is conservative: later begins
+            // may gain extra real-time edges, never lose a required edge.
+            state.event = state.event.checked_add(1).ok_or(TxnError::GenerationExhausted)?;
+            Ok::<_, TxnError>((state.current.clone(), state.history.clone(), state.scheduler.clone(), state.event))
         })();
-        let (mut current, mut history) = match staged {
+        let (mut current, mut history, mut scheduler, end) = match staged {
             Ok(staged) => staged,
             Err(error) => {
                 let detail = format!("{error:?}");
@@ -98,19 +102,30 @@ impl Database {
         };
         let first = current.generation.next();
         let mut accepted = Vec::new();
+        let mut dirty_count = 0;
         for Request { pending, reply } in requests {
-            let Pending { base, pin, reads, writes } = pending;
-            let result = stage(&mut current, &mut history, base, reads, writes);
+            let Pending { base, pin, id, reads, writes } = pending;
+            let dirty = !writes.is_empty();
+            // Stage graph changes separately: a failed materialization must
+            // not retain a vertex or dependency for an aborted transaction.
+            let mut graph = scheduler.clone();
+            let result = (|| {
+                if let Some(graph) = &mut graph {
+                    let generation = if dirty { Some(current.generation.next().ok_or(TxnError::GenerationExhausted)?) } else { None };
+                    graph.accept(id, end, base, generation, &reads, &writes).map_err(|_| TxnError::SerializationCycle { transaction: id })?;
+                }
+                if dirty { stage(&mut current, &mut history, base, reads, writes, scheduler.is_none()) } else { Ok(base) }
+            })();
             match result {
-                Ok(generation) => accepted.push((reply, pin, generation)),
+                Ok(generation) => { scheduler = graph; dirty_count += usize::from(dirty); accepted.push((reply, pin, generation)); },
                 Err(error) => { let _ = reply.send(Err(error)); }
             }
         }
         if accepted.is_empty() { return 0; }
         let publish = (|| {
             // Bounded collection work per group, before acknowledgement.
-            current.tree.reclaim_step(32)?;
-            if self.durable {
+            if dirty_count != 0 { current.tree.reclaim_step(32)?; }
+            if self.durable && dirty_count != 0 {
                 current.tree.publish_batch(first.expect("accepted generation exists"), current.generation, &history.encode_feed()?)?;
             }
             Ok::<(), TreeError>(())
@@ -122,10 +137,11 @@ impl Database {
             return 0;
         }
         // All accepted roots and feed entries become visible atomically.
-        let count = accepted.len();
+        let count = dirty_count;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.current = current;
         state.history = history;
+        state.scheduler = scheduler;
         for (reply, pin, generation) in accepted {
             drop(pin);
             let _ = reply.send(Ok(generation));
@@ -136,8 +152,8 @@ impl Database {
 }
 
 fn stage(current: &mut Snapshot, history: &mut History, base: Generation,
-    reads: ReadSet, writes: BTreeMap<Key, Option<Value>>) -> Result<Generation, TxnError> {
-    if let Some((kind, key)) = history.conflict(base, &reads, &writes) {
+    reads: ReadSet, writes: BTreeMap<Key, Option<Value>>, validate_occ: bool) -> Result<Generation, TxnError> {
+    if validate_occ && let Some((kind, key)) = history.conflict(base, &reads, &writes) {
         return Err(TxnError::Conflict { base, current: current.generation, kind, key });
     }
     let generation = current.generation.next().ok_or(TxnError::GenerationExhausted)?;
@@ -163,9 +179,9 @@ mod tests {
     use crate::{Transaction, ChangeFeed};
 
     fn request(tx: Transaction) -> (Request, mpsc::Receiver<Result<Generation, TxnError>>) {
-        let Transaction { snapshot, pin, reads, writes, .. } = tx;
+        let Transaction { snapshot, pin, id, reads, writes, .. } = tx;
         let (reply, result) = mpsc::channel();
-        (Request { pending: Pending { base: snapshot.generation, pin, reads: reads.into_inner().unwrap(), writes }, reply }, result)
+        (Request { pending: Pending { base: snapshot.generation, pin, id, reads: reads.into_inner().unwrap(), writes }, reply }, result)
     }
 
     #[test]
