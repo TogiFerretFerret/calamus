@@ -102,7 +102,7 @@ impl Store {
     fn pin(&self, root: Option<PageId>) -> Result<Arc<RootPin>, TreeError> {
         let mut state = self.state.lock().map_err(|_| TreeError::Poisoned)?;
         let pin = Arc::new(RootPin { root, epoch: state.next_epoch });
-        if state.roots.len() >= 256 && state.roots.len() % 64 == 0 {
+        if state.roots.len() >= 256 && state.roots.len().is_multiple_of(64) {
             state.roots.retain(|p| p.strong_count() != 0);
         }
         state.roots.push(Arc::downgrade(&pin));
@@ -303,6 +303,18 @@ impl Tree {
                 }
             }
         }
+    }
+
+    /// Validate the current format's entry limits without allocating pages.
+    pub fn validate_entry(&self, key: &[u8], value: &[u8]) -> Result<(), TreeError> {
+        let max = self.store.max_entry();
+        if key.len().checked_add(14).is_none_or(|n| n > max) || value.len() > MAX_VALUE {
+            return Err(TreeError::EntryTooLarge);
+        }
+        if key.len() + value.len() + 10 > max && key.len() + 18 > max {
+            return Err(TreeError::EntryTooLarge);
+        }
+        Ok(())
     }
 
     /// Oversized values use immutable overflow chains; keys remain inline.

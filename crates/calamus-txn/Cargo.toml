@@ -14,3 +14,4 @@ calamus-types.workspace = true
 calamus-mvcc.workspace = true
 calamus-graph.workspace = true
 calamus-tree.workspace = true
+calamus-key.workspace = true

@@ -103,17 +103,13 @@ impl ExtentAllocator {
         {
             return Err(AllocError::AlreadyFree);
         }
-        if let Some((s, e)) = left {
-            if e == start {
-                self.free.remove(&s);
-                start = s;
-            }
+        if let Some((s, e)) = left && e == start {
+            self.free.remove(&s);
+            start = s;
         }
-        if let Some((s, e)) = right {
-            if s == end {
-                self.free.remove(&s);
-                end = e;
-            }
+        if let Some((s, e)) = right && s == end {
+            self.free.remove(&s);
+            end = e;
         }
         self.free.insert(start, end);
         self.available += extent.len;

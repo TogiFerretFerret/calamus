@@ -15,7 +15,7 @@ All dependencies below are internal and provisional. No core crate depends on Ta
 | `calamus-key` | None |
 | `calamus-mvcc` | `calamus-types` |
 | `calamus-graph` | None |
-| `calamus-txn` | `calamus-types`, `calamus-mvcc`, `calamus-graph`, `calamus-tree` |
+| `calamus-txn` | `calamus-types`, `calamus-mvcc`, `calamus-graph`, `calamus-tree`, `calamus-key` |
 | `calamus-catalog` | `calamus-types`, `calamus-tree` |
 | `calamus-schema` | `calamus-types`, `calamus-key`, `calamus-codec` |
 | `calamus-codec` | None |

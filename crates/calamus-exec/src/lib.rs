@@ -3,7 +3,7 @@
 use calamus_plan::{Access, Plan};
 pub use calamus_tree::Row;
 use calamus_tree::{Tree, TreeError};
-use calamus_txn::Snapshot;
+use calamus_txn::{Snapshot, Transaction, TxnError};
 
 pub fn execute(snapshot: &Snapshot, plan: &Plan) -> Result<Vec<Row>, TreeError> {
     execute_tree(snapshot.tree(), plan)
@@ -28,6 +28,20 @@ pub fn execute_tree(tree: &Tree, plan: &Plan) -> Result<Vec<Row>, TreeError> {
     }
     Ok(rows)
 }
+/// Execute on a transaction's logical view, recording the complete access
+/// predicate, even when a residual filter or limit discards candidates.
+pub fn execute_transaction(tx: &Transaction, plan: &Plan) -> Result<Vec<Row>, TxnError> {
+    let query = plan.query();
+    let limit = query.limit.unwrap_or(usize::MAX);
+    if limit == 0 { return Ok(Vec::new()); }
+    let candidates = match plan.access() {
+        Access::Point(key) => tx.get(key)?.map(|v| (key.clone(), v)).into_iter().collect(),
+        Access::Prefix(prefix) => tx.prefix(prefix)?,
+        Access::FullScan => tx.scan()?,
+    };
+    Ok(candidates.into_iter().filter(|(k, v)| query.predicate.matches(k, v)).take(limit).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

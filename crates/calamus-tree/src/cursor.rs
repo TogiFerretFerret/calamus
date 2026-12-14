@@ -21,11 +21,9 @@ impl Cursor {
         loop {
             match node {
                 Node::Leaf(mut rows) => {
-                    if seek {
-                        if let Some(lower) = &self.lower {
-                            let i = rows.partition_point(|(key, _)| key < lower);
-                            drop(rows.drain(..i));
-                        }
+                    if seek && let Some(lower) = &self.lower {
+                        let i = rows.partition_point(|(key, _)| key < lower);
+                        drop(rows.drain(..i));
                     }
                     self.leaf = rows.into_iter();
                     return Ok(());

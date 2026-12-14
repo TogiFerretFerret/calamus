@@ -26,7 +26,7 @@ let rows = execute(&db.snapshot().unwrap(), &query).unwrap();
 assert_eq!(rows.len(), 1);
 ```
 
-The tree uses immutable encoded pages and coarse optimistic transaction validation. Old snapshots retain their root page IDs. The pager uses a bounded CLOCK cache, nodes use compressed slot directories, and large values use overflow pages. Explicit reclamation protects live snapshots and both recovery roots. Concurrent writes from stale generations are rejected even when disjoint. Live queries poll snapshots and produce row deltas. Schema and catalog metadata are not durably stored or enforced by the reference transaction engine.
+The tree uses immutable encoded pages and commit-order serializable optimistic transaction validation. Old snapshots retain their root page IDs. The pager uses a bounded CLOCK cache, nodes use compressed slot directories, and large values use overflow pages. Explicit reclamation protects live snapshots and both recovery roots. Independent stale writers rebase and commit; newer changes to read points, predicates or written keys cause conflicts. Live queries poll snapshots and produce row deltas. Schema and catalog metadata are not durably stored or enforced by the reference transaction engine.
 
 For file-backed transactions:
 
@@ -40,7 +40,7 @@ let db = calamus::Database::open_file("calamus.db").unwrap();
 assert_eq!(db.snapshot().unwrap().tree().get(b"key").unwrap(), Some(vec![42; 10_000]));
 ```
 
-File devices hold exclusive advisory OS locks; other programs must honor them. Unix creation also syncs the parent directory. The default page size is 4096 bytes. Reclaim explicitly with `db.reclaim()`. The current disk format is incompatible with earlier experimental tree checkpoints.
+File devices hold exclusive advisory OS locks; other programs must honor them. Unix creation also syncs the parent directory. The default page size is 4096 bytes. Reclaim explicitly with `db.reclaim()`; periodic reclamation also runs before every 64th dirty commit. The current disk format is incompatible with earlier experimental tree checkpoints.
 
 See [crate boundaries](docs/crates.md), [architecture](docs/rfcs/0001-architecture.md) and [current semantics](docs/reference.md), and [RFC implementation status](docs/rfc-status.md).
 
