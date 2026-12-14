@@ -1,38 +1,43 @@
 //! Alternating checksummed superblocks. Acknowledgement follows the second
 //! flush. An ambiguous failure freezes mutation/reclamation until reopen.
 
-use crate::{Checkpoint, Generation, PageId, Tree, TreeError};
+use crate::{Checkpoint, Generation, PageId, Tree, TreeError, metadata::Metadata};
 use calamus_format::{Header, DEFAULT_PAGE_SIZE};
 use calamus_io::{FileDevice, PageDevice};
 use calamus_pager::{Pager, PagerError};
 use std::{collections::BTreeSet, io, path::Path};
 
 const KIND: u16 = 23;
-const MAGIC: &[u8; 4] = b"SB01";
-const PAYLOAD: usize = 40;
+const MAGIC: &[u8; 4] = b"SB02";
+const PAYLOAD: usize = 56;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Superblock {
     pub generation: Generation,
     pub checkpoint: Checkpoint,
+    pub slot: u64,
+    pub metadata: Option<(PageId, usize)>,
 }
 
 impl Superblock {
     fn encode(self) -> Result<Vec<u8>, TreeError> {
         let mut bytes = Vec::with_capacity(PAYLOAD);
         bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&(self.slot as u32).to_le_bytes());
         bytes.extend_from_slice(&self.checkpoint.root.map_or(0, |p| p.0).to_le_bytes());
         let count = u64::try_from(self.checkpoint.len).map_err(|_| TreeError::AddressExhausted)?;
         bytes.extend_from_slice(&count.to_le_bytes());
         bytes.extend_from_slice(&self.checkpoint.next_page.0.to_le_bytes());
         bytes.extend_from_slice(&self.checkpoint.next_epoch.0.to_le_bytes());
+        let (head, len) = self.metadata.unwrap_or((PageId(0), 0));
+        bytes.extend_from_slice(&head.0.to_le_bytes());
+        bytes.extend_from_slice(&(len as u64).to_le_bytes());
         Ok(bytes)
     }
 
     fn decode(header: Header, bytes: &[u8]) -> Result<Self, TreeError> {
         if header.kind != KIND || bytes.len() != PAYLOAD || &bytes[..4] != MAGIC
-            || bytes[4..8] != [0; 4] || header.id.0 != header.generation.0 % 2 {
+            || u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as u64 != header.id.0 || header.id.0 > 1 {
             return Err(TreeError::InvalidCheckpoint);
         }
         let get = |start: usize| u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap());
@@ -44,7 +49,12 @@ impl Superblock {
             next_epoch: Generation(get(32)),
         };
         Tree::validate_checkpoint(checkpoint)?;
-        Ok(Self { generation: header.generation, checkpoint })
+        let head = PageId(get(40));
+        let len = usize::try_from(get(48)).map_err(|_| TreeError::InvalidCheckpoint)?;
+        if (head.0 == 0) != (len == 0) || len > crate::node::MAX_VALUE || (head.0 != 0 && (head.0 < 2 || head >= checkpoint.next_page)) {
+            return Err(TreeError::InvalidCheckpoint);
+        }
+        Ok(Self { generation: header.generation, checkpoint, slot: header.id.0, metadata: (len != 0).then_some((head, len)) })
     }
 
     fn read(pager: &Pager<Box<dyn PageDevice>>, slot: u64) -> Result<Option<Self>, TreeError> {
@@ -57,7 +67,7 @@ impl Superblock {
     }
 
     fn write(self, pager: &Pager<Box<dyn PageDevice>>) -> Result<(), TreeError> {
-        let id = PageId(self.generation.0 % 2);
+        let id = PageId(self.slot);
         pager.write_unpublished(Header { kind: KIND, id, generation: self.generation }, &self.encode()?)?;
         Ok(())
     }
@@ -69,7 +79,7 @@ impl Tree {
     /// crash durability; MemoryDevice is useful for tests but remains volatile.
     pub fn create_durable(device: impl PageDevice + 'static) -> Result<Self, TreeError> {
         let tree = Self::new(device)?;
-        let initial = Superblock { generation: Generation(0), checkpoint: tree.checkpoint() };
+        let initial = Superblock { generation: Generation(0), checkpoint: tree.checkpoint(), slot: 0, metadata: None };
         tree.store.pager.flush()?;
         initial.write(&tree.store.pager)?;
         tree.store.pager.flush()?;
@@ -95,10 +105,19 @@ impl Tree {
         let tree = Self::from_parts(pager, size, latest.checkpoint, Some(slots))?;
         for s in slots.iter().flatten() {
             tree.store.mark_checkpoint(s.checkpoint, &mut BTreeSet::new())?;
+            tree.store.mark_metadata(*s, &mut BTreeSet::new())?;
+            if let Some((head, len)) = s.metadata { Metadata::decode(&tree.store.read_metadata(head, len)?)?; }
         }
         // Rebuild free space from the roots instead of trusting persisted free
         // lists. Pages beyond the selected high-water mark were unpublished.
         tree.reclaim()?;
+        if let Some((head, len)) = latest.metadata {
+            let metadata = Metadata::decode(&tree.store.read_metadata(head, len)?)?;
+            let state = tree.store.state.lock().map_err(|_| TreeError::Poisoned)?;
+            for extent in metadata.extents {
+                if !state.free.contains_extent(extent) { return Err(TreeError::Corrupt("persisted free extent overlaps protected pages")); }
+            }
+        }
         Ok(tree)
     }
 
@@ -129,14 +148,46 @@ impl Tree {
         Ok(state.durable.as_ref().and_then(|slots| slots.iter().flatten().map(|s| s.generation).max()))
     }
 
+    /// Return the committed opaque change-feed payload.
+    pub fn durable_feed(&self) -> Result<Vec<u8>, TreeError> {
+        let _gate = self.store.gate.lock().map_err(|_| TreeError::Poisoned)?;
+        self.ensure_usable()?;
+        let metadata = {
+            let state = self.store.state.lock().map_err(|_| TreeError::Poisoned)?;
+            state.durable.as_ref().and_then(|slots| slots.iter().flatten().max_by_key(|s| s.generation)).and_then(|s| s.metadata)
+        };
+        match metadata {
+            Some((head, len)) => Ok(Metadata::decode(&self.store.read_metadata(head, len)?)?.feed),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Publish this root at the next logical generation. Only the alternate
     /// slot is overwritten, and the previous valid slot remains a recovery root.
     pub fn publish(&self, generation: Generation) -> Result<(), TreeError> {
+        self.publish_batch(generation, generation, &[])
+    }
+
+    /// Publish a contiguous group of logical commits with one physical flush pair.
+    /// Metadata is opaque to the tree except for the checked allocator envelope.
+    pub fn publish_batch(&self, first: Generation, generation: Generation, feed: &[u8]) -> Result<(), TreeError> {
         let _gate = self.store.gate.lock().map_err(|_| TreeError::Poisoned)?;
         self.ensure_usable()?;
-        let previous = self.durable_generation()?.ok_or(TreeError::NotDurable)?;
-        if previous.next() != Some(generation) { return Err(TreeError::InvalidGeneration); }
-        let next = Superblock { generation, checkpoint: self.checkpoint() };
+        let previous = {
+            let state = self.store.state.lock().map_err(|_| TreeError::Poisoned)?;
+            state.durable.as_ref().and_then(|slots| slots.iter().flatten().max_by_key(|s| s.generation)).copied().ok_or(TreeError::NotDurable)?
+        };
+        if previous.generation.next() != Some(first) || generation < first { return Err(TreeError::InvalidGeneration); }
+        // Reserve metadata pages before capturing the persisted free extents:
+        // metadata pages use append-only allocation, so no advertised free
+        // extent can include the metadata chain itself.
+        let extents = {
+            let state = self.store.state.lock().map_err(|_| TreeError::Poisoned)?;
+            state.free.free_extents().take(65536).collect()
+        };
+        let bytes = Metadata { extents, feed: feed.to_vec() }.encode()?;
+        let metadata = Some((self.store.write_metadata(&bytes)?, bytes.len()));
+        let next = Superblock { generation, checkpoint: self.checkpoint(), slot: 1 - previous.slot, metadata };
         let result = (|| {
             self.store.pager.flush()?;
             next.write(&self.store.pager)?;
@@ -148,7 +199,7 @@ impl Tree {
             state.uncertain = true;
             return Err(TreeError::PublicationUncertain);
         }
-        state.durable.as_mut().expect("durable store")[generation.0 as usize % 2] = Some(next);
+        state.durable.as_mut().expect("durable store")[next.slot as usize] = Some(next);
         Ok(())
     }
 }

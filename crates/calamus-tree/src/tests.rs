@@ -306,3 +306,51 @@ fn ambiguous_publication_freezes_writes_and_reclamation() {
     assert!(matches!(tree.reclaim(), Err(TreeError::PublicationUncertain)));
     assert!(matches!(tree.insert(b"b".to_vec(), vec![2]), Err(TreeError::PublicationUncertain)));
 }
+
+#[test]
+fn incremental_collection_survives_concurrent_mutations() {
+    let mut tree = Tree::new(MemoryDevice::new(256).unwrap()).unwrap();
+    for i in 0..60u8 { tree.insert(vec![i], vec![i; 600]).unwrap(); }
+    let old = tree.clone();
+    for i in 0..30u8 { tree.remove(&[i]).unwrap(); }
+    let before = tree.checkpoint().next_page;
+    assert!(!tree.reclaim_step(1).unwrap().complete);
+    tree.insert(vec![99], vec![99; 1000]).unwrap();
+    assert!(tree.checkpoint().next_page > before);
+    loop {
+        let step = tree.reclaim_step(7).unwrap();
+        assert!(step.work <= 7);
+        if step.complete { assert!(step.free_pages > 0); break; }
+    }
+    assert_eq!(old.get(&[10]).unwrap(), Some(vec![10; 600]));
+    assert_eq!(tree.get(&[10]).unwrap(), None);
+    assert_eq!(tree.get(&[99]).unwrap(), Some(vec![99; 1000]));
+    let before = tree.checkpoint().next_page;
+    tree.insert(vec![100], vec![100; 600]).unwrap();
+    assert_eq!(tree.checkpoint().next_page, before);
+    check(&tree);
+    check(&old);
+}
+
+#[test]
+fn group_metadata_alternates_physical_slots_independently_of_generation() {
+    let path = std::env::temp_dir().join(format!("calamus-meta-{}-{}.db", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    {
+        let mut tree = Tree::create_file(&path).unwrap();
+        tree.insert(b"a".to_vec(), vec![1; 12000]).unwrap();
+        tree.publish_batch(Generation(1), Generation(2), b"first group").unwrap();
+        tree.insert(b"a".to_vec(), vec![2; 12000]).unwrap();
+        tree.reclaim().unwrap();
+        tree.publish_batch(Generation(3), Generation(4), b"second group").unwrap();
+        assert_eq!(tree.durable_feed().unwrap(), b"second group");
+    }
+    {
+        let tree = Tree::open_file(&path).unwrap();
+        assert_eq!(tree.durable_generation().unwrap(), Some(Generation(4)));
+        assert_eq!(tree.durable_feed().unwrap(), b"second group");
+        assert_eq!(tree.get(b"a").unwrap(), Some(vec![2; 12000]));
+        tree.reclaim().unwrap();
+    }
+    std::fs::remove_file(path).unwrap();
+}

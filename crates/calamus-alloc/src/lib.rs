@@ -66,6 +66,17 @@ impl ExtentAllocator {
         Ok(result)
     }
 
+    /// Empty free map over a bounded address interval.
+    pub fn empty(start: PageId, end: PageId) -> Result<Self, AllocError> {
+        if end < start { return Err(AllocError::OutOfBounds); }
+        Ok(Self { start: start.0, end: end.0, free: BTreeMap::new(), available: 0 })
+    }
+
+    pub fn contains_extent(&self, extent: Extent) -> bool {
+        extent.len != 0 && extent.end().is_some_and(|end|
+            self.free.range(..=extent.start.0).next_back().is_some_and(|(_, &e)| e >= end.0))
+    }
+
     pub fn available(&self) -> u64 {
         self.available
     }

@@ -85,8 +85,8 @@ impl Tree {
             let mut state = self.store.state.lock().map_err(|_| TreeError::Poisoned)?;
             let pins: Vec<_> = state.roots.iter().filter_map(|p| p.upgrade()).collect();
             state.roots.retain(|p| p.strong_count() != 0);
-            let durable_roots: Vec<_> = state.durable.iter().flatten().flatten()
-                .map(|s| s.checkpoint).collect();
+            state.collection = None;
+            let durable_roots: Vec<_> = state.durable.iter().flatten().flatten().copied().collect();
             (pins, durable_roots)
         };
         let mut roots = BTreeSet::new();
@@ -94,9 +94,10 @@ impl Tree {
         for pin in &pins {
             if roots.insert(pin.root) { self.store.mark_root(pin.root, &mut marked)?; }
         }
-        for checkpoint in durable_roots {
+        for superblock in durable_roots {
             // Validate the durable count even when another pin shares the root.
-            self.store.mark_checkpoint(checkpoint, &mut marked)?;
+            self.store.mark_checkpoint(superblock.checkpoint, &mut marked)?;
+            self.store.mark_metadata(superblock, &mut marked)?;
         }
         let high_water = self.store.next.load(std::sync::atomic::Ordering::Acquire);
         let free = ExtentAllocator::from_protected(PageId(2), PageId(high_water), marked.iter().copied()).map_err(TreeError::Allocation)?;

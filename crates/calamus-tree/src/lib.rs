@@ -4,6 +4,9 @@ mod cursor;
 mod node;
 mod durable;
 mod reclaim;
+mod metadata;
+mod incremental;
+pub use incremental::CollectionProgress;
 pub use reclaim::ReclaimStats;
 pub use cursor::Cursor;
 
@@ -62,6 +65,7 @@ struct State {
     roots: Vec<Weak<RootPin>>,
     durable: Option<[Option<Superblock>; 2]>,
     uncertain: bool,
+    collection: Option<incremental::Collection>,
 }
 
 struct Store {
@@ -116,7 +120,7 @@ impl Store {
             if state.uncertain { return Err(TreeError::PublicationUncertain); }
             let epoch = state.next_epoch;
             state.next_epoch = epoch.next().ok_or(TreeError::AddressExhausted)?;
-            let id = if state.free.available() != 0 {
+            let id = if state.collection.is_none() && state.free.available() != 0 {
                 state.free.allocate(1).map_err(TreeError::Allocation)?.start
             } else {
                 let next = self.next.load(Ordering::Relaxed);
@@ -254,7 +258,7 @@ impl Tree {
             capacity: size - HEADER_LEN,
             gate: Mutex::new(()),
             state: Mutex::new(State { next_epoch: checkpoint.next_epoch, free: ExtentAllocator::new(PageId(2), 0).map_err(TreeError::Allocation)?,
-                roots: Vec::new(), durable, uncertain: false }),
+                roots: Vec::new(), durable, uncertain: false, collection: None }),
         });
         if let Some(id) = checkpoint.root { store.read(id)?; }
         let pin = store.pin(checkpoint.root)?;
