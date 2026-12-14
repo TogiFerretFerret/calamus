@@ -7,6 +7,7 @@ mod reclaim;
 mod metadata;
 mod incremental;
 mod decoded;
+mod recovery;
 pub use incremental::CollectionProgress;
 pub use reclaim::ReclaimStats;
 pub use cursor::Cursor;

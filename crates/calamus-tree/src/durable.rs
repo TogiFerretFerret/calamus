@@ -5,7 +5,7 @@ use crate::{Checkpoint, Generation, PageId, Tree, TreeError, metadata::Metadata}
 use calamus_format::{Header, DEFAULT_PAGE_SIZE};
 use calamus_io::{FileDevice, PageDevice};
 use calamus_pager::{Pager, PagerError};
-use std::{collections::BTreeSet, io, path::Path};
+use std::{collections::{BTreeMap,BTreeSet}, io, path::Path};
 
 const KIND: u16 = 23;
 const MAGIC: &[u8; 4] = b"SB02";
@@ -103,21 +103,22 @@ impl Tree {
             }
         }
         let tree = Self::from_parts(pager, size, latest.checkpoint, Some(slots))?;
-        for s in slots.iter().flatten() {
-            tree.store.mark_checkpoint(s.checkpoint, &mut BTreeSet::new())?;
-            tree.store.mark_metadata(*s, &mut BTreeSet::new())?;
-            if let Some((head, len)) = s.metadata { Metadata::decode(&tree.store.read_metadata(head, len)?)?; }
-        }
-        // Rebuild free space from the roots instead of trusting persisted free
-        // lists. Pages beyond the selected high-water mark were unpublished.
-        tree.reclaim()?;
-        if let Some((head, len)) = latest.metadata {
-            let metadata = Metadata::decode(&tree.store.read_metadata(head, len)?)?;
-            let state = tree.store.state.lock().map_err(|_| TreeError::Poisoned)?;
-            for extent in metadata.extents {
-                if !state.free.contains_extent(extent) { return Err(TreeError::Corrupt("persisted free extent overlaps protected pages")); }
+        let mut validated=BTreeMap::new();let mut marked=BTreeSet::new();let mut latest_extents=Vec::new();
+        for s in slots.iter().flatten(){
+            tree.store.validate_recovery_root(s.checkpoint,&mut validated,&mut marked)?;
+            tree.store.mark_metadata(*s,&mut marked)?;
+            if let Some((head,len))=s.metadata{
+                let metadata=Metadata::decode(&tree.store.read_metadata(head,len)?)?;
+                if s.slot==latest.slot{latest_extents=metadata.extents;}
             }
         }
+        // Both roots were validated above; reuse that traversal, not the
+        // persisted hints, to derive the allocator map.
+        let free=calamus_alloc::ExtentAllocator::from_protected(PageId(2),latest.checkpoint.next_page,marked).map_err(TreeError::Allocation)?;
+        for extent in latest_extents{
+            if !free.contains_extent(extent){return Err(TreeError::Corrupt("persisted free extent overlaps protected pages"))}
+        }
+        tree.store.state.lock().map_err(|_|TreeError::Poisoned)?.free=free;
         Ok(tree)
     }
 
