@@ -196,6 +196,7 @@ fn io_errors_preserve_root_and_corruption_is_not_missing_data() {
     assert_eq!(tree.get(b"b").unwrap(), None);
     fail.store(false, Ordering::Relaxed);
     corrupt.store(true, Ordering::Relaxed);
+    tree.clear_cache().unwrap();
     assert!(matches!(tree.get(b"a"), Err(TreeError::Storage(_))));
     let mut cursor = tree.scan();
     assert!(matches!(cursor.next(), Some(Err(TreeError::Storage(_)))));
@@ -218,4 +219,90 @@ fn concurrent_branches_share_no_new_page_ids() {
     assert_eq!(b.get(&[50]).unwrap(), Some(vec![2]));
     check(&a);
     check(&b);
+}
+
+#[test]
+fn overflow_values_and_snapshot_reuse() {
+    let mut tree = Tree::new(MemoryDevice::new(256).unwrap()).unwrap();
+    let value: Vec<u8> = (0..16000).map(|i| (i % 251) as u8).collect();
+    tree.insert(b"large".to_vec(), value.clone()).unwrap();
+    let old = tree.clone();
+    assert_eq!(tree.insert(b"large".to_vec(), b"small".to_vec()).unwrap(), Some(value.clone()));
+    let cursor = old.scan();
+    tree.reclaim().unwrap();
+    assert_eq!(old.get(b"large").unwrap(), Some(value.clone()));
+    assert_eq!(cursor.collect::<Result<Vec<_>, _>>().unwrap(), vec![(b"large".to_vec(), value.clone())]);
+    drop(old);
+    let stats = tree.reclaim().unwrap();
+    assert!(stats.newly_free_pages > 10);
+    let before = tree.checkpoint().next_page;
+    tree.insert(b"other".to_vec(), value.clone()).unwrap();
+    assert_eq!(tree.checkpoint().next_page, before);
+    assert_eq!(tree.get(b"other").unwrap(), Some(value));
+    check(&tree);
+}
+
+#[test]
+fn compressed_slot_offsets_and_malformed_payloads() {
+    let node = Node::Leaf(vec![
+        (b"common-prefix-a".to_vec(), Cell::Inline(vec![1])),
+        (b"common-prefix-b".to_vec(), Cell::Inline(vec![2])),
+    ]);
+    let (kind, mut payload) = node.encode().unwrap();
+    assert_eq!(payload.len(), node.size());
+    assert!(payload.len() < 4 + 2 * (10 + 15 + 1));
+    assert_eq!(Node::decode(kind, &payload, PageId(10), 128).unwrap().len(), 2);
+    payload[4] = 0;
+    assert!(Node::decode(kind, &payload, PageId(10), 128).is_err());
+}
+
+#[test]
+fn durable_slots_survive_reclamation_and_reopen() {
+    let path = std::env::temp_dir().join(format!("calamus-durable-{}-{}.db", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    {
+        let mut tree = Tree::create_file(&path).unwrap();
+        tree.insert(b"a".to_vec(), vec![3; 10000]).unwrap();
+        tree.publish(Generation(1)).unwrap();
+        let old = tree.clone();
+        tree.insert(b"a".to_vec(), vec![4; 10000]).unwrap();
+        tree.publish(Generation(2)).unwrap();
+        tree.reclaim().unwrap();
+        assert_eq!(old.get(b"a").unwrap(), Some(vec![3; 10000]));
+        tree.insert(b"unpublished".to_vec(), vec![5; 10000]).unwrap();
+    }
+    {
+        let mut tree = Tree::open_file(&path).unwrap();
+        assert_eq!(tree.durable_generation().unwrap(), Some(Generation(2)));
+        assert_eq!(tree.get(b"a").unwrap(), Some(vec![4; 10000]));
+        assert_eq!(tree.get(b"unpublished").unwrap(), None);
+        tree.insert(b"a".to_vec(), vec![6; 10000]).unwrap();
+        tree.publish(Generation(3)).unwrap();
+        tree.reclaim().unwrap();
+    }
+    // Simulate a torn newest metadata slot. The preceding root must survive.
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(DEFAULT_PAGE_SIZE as u64)).unwrap();
+        f.write_all(b"BAD!").unwrap();
+        f.sync_all().unwrap();
+    }
+    {
+        let tree = Tree::open_file(&path).unwrap();
+        assert_eq!(tree.durable_generation().unwrap(), Some(Generation(2)));
+        assert_eq!(tree.get(b"a").unwrap(), Some(vec![4; 10000]));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn ambiguous_publication_freezes_writes_and_reclamation() {
+    let fail = Arc::new(AtomicBool::new(false));
+    let mut tree = Tree::create_durable(FaultDevice { inner: MemoryDevice::new(256).unwrap(), fail_write: Arc::clone(&fail), corrupt_read: Arc::new(AtomicBool::new(false)) }).unwrap();
+    tree.insert(b"a".to_vec(), vec![1]).unwrap();
+    fail.store(true, Ordering::Relaxed);
+    assert!(matches!(tree.publish(Generation(1)), Err(TreeError::PublicationUncertain)));
+    assert!(matches!(tree.reclaim(), Err(TreeError::PublicationUncertain)));
+    assert!(matches!(tree.insert(b"b".to_vec(), vec![2]), Err(TreeError::PublicationUncertain)));
 }

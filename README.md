@@ -6,7 +6,7 @@ Calamus targets local-first applications, with Talon as its first intended consu
 
 ## Status
 
-Pre-alpha. All 21 crates contain basic implementations. The database uses a page-backed copy-on-write B+ tree with a memory device by default. File-backed trees support explicit checkpoints; transaction root publication is not crash-safe. Do not use for irreplaceable data. APIs and formats are unstable; performance targets are unmeasured.
+Pre-alpha. All 21 crates contain basic implementations. The database uses a page-backed copy-on-write B+ tree with a memory device by default. File databases use checksummed alternating superblocks and flush-before-publication commits. Crash-boundary tests are a baseline, not a production durability certification. Do not use for irreplaceable data. APIs and formats are unstable; performance targets are unmeasured.
 
 ## Quick start
 
@@ -26,9 +26,23 @@ let rows = execute(&db.snapshot().unwrap(), &query).unwrap();
 assert_eq!(rows.len(), 1);
 ```
 
-The tree uses immutable encoded pages and coarse optimistic transaction validation. Old snapshots retain their root page IDs. Pages are allocated append-only; reclamation and overflow records are not implemented. Concurrent writes from stale generations are rejected even when disjoint. Live queries poll snapshots and produce row deltas. Schema and catalog metadata are not durably stored or enforced by the reference transaction engine.
+The tree uses immutable encoded pages and coarse optimistic transaction validation. Old snapshots retain their root page IDs. The pager uses a bounded CLOCK cache, nodes use compressed slot directories, and large values use overflow pages. Explicit reclamation protects live snapshots and both recovery roots. Concurrent writes from stale generations are rejected even when disjoint. Live queries poll snapshots and produce row deltas. Schema and catalog metadata are not durably stored or enforced by the reference transaction engine.
 
-See [crate boundaries](docs/crates.md), [architecture](docs/rfcs/0001-architecture.md) and [reference semantics](docs/reference.md).
+For file-backed transactions:
+
+```rust
+let db = calamus::Database::create_file("calamus.db").unwrap();
+let mut tx = db.begin().unwrap();
+tx.put(b"key".to_vec(), vec![42; 10_000]).unwrap();
+tx.commit().unwrap();
+drop(db);
+let db = calamus::Database::open_file("calamus.db").unwrap();
+assert_eq!(db.snapshot().unwrap().tree().get(b"key").unwrap(), Some(vec![42; 10_000]));
+```
+
+The caller must guarantee exclusive file ownership. The default page size is 4096 bytes. Reclaim explicitly with `db.reclaim()`. The current disk format is incompatible with earlier experimental tree checkpoints.
+
+See [crate boundaries](docs/crates.md), [architecture](docs/rfcs/0001-architecture.md) and [current semantics](docs/reference.md), and [RFC implementation status](docs/rfc-status.md).
 
 ## Development
 

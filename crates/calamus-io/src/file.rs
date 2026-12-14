@@ -12,16 +12,33 @@ pub struct FileDevice {
 
 impl FileDevice {
     /// Open or create a file without truncating existing contents.
+    /// Partial trailing pages are allowed for recovery; reads of them fail.
     /// Exclusive access across processes and file handles is a caller obligation.
     pub fn open(path: impl AsRef<Path>, page_size: usize) -> io::Result<Self> {
         if page_size == 0 || u32::try_from(page_size).is_err() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid page size"));
         }
         let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
-        if file.metadata()?.len() % page_size as u64 != 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "partial final page"));
-        }
         Ok(Self { size: page_size, file: Mutex::new(file) })
+    }
+
+    pub fn create_new(path: impl AsRef<Path>, page_size: usize) -> io::Result<Self> {
+        Self::validate_size(page_size)?;
+        let file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+        Ok(Self { size: page_size, file: Mutex::new(file) })
+    }
+
+    pub fn open_existing(path: impl AsRef<Path>, page_size: usize) -> io::Result<Self> {
+        Self::validate_size(page_size)?;
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        Ok(Self { size: page_size, file: Mutex::new(file) })
+    }
+
+    fn validate_size(page_size: usize) -> io::Result<()> {
+        if page_size == 0 || u32::try_from(page_size).is_err() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid page size"));
+        }
+        Ok(())
     }
 
     fn offset(&self, id: PageId, actual: usize) -> io::Result<u64> {

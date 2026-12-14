@@ -1,16 +1,19 @@
-//! Append-only, page-backed copy-on-write B+ tree.
-//! Root publication and free-space reclamation are deliberately separate.
+//! Page-backed copy-on-write B+ tree with explicit root publication and reclamation.
 
 mod cursor;
 mod node;
+mod durable;
+mod reclaim;
+pub use reclaim::ReclaimStats;
 pub use cursor::Cursor;
 
 use calamus_format::{DEFAULT_PAGE_SIZE, HEADER_LEN, Header};
 use calamus_io::{MemoryDevice, PageDevice};
 use calamus_pager::{Pager, PagerError};
 use calamus_types::{Generation, PageId};
-use node::{Child, Node, NODE_HEADER, MAX_LEVEL, child_index};
-use std::{fmt, sync::{Arc, atomic::{AtomicU64, Ordering}}};
+use node::{Cell, Child, Node, NODE_HEADER, MAX_LEVEL, MAX_VALUE, OVERFLOW, child_index};
+use std::{collections::BTreeSet, fmt, sync::{Arc, Mutex, Weak, atomic::{AtomicU64, Ordering}}};
+use durable::Superblock;
 
 pub type Key = Vec<u8>;
 pub type Value = Vec<u8>;
@@ -24,6 +27,11 @@ pub enum TreeError {
     AddressExhausted,
     InvalidCheckpoint,
     InvalidPageSize,
+    Poisoned,
+    PublicationUncertain,
+    NotDurable,
+    InvalidGeneration,
+    NoValidSuperblock,
 }
 
 impl From<PagerError> for TreeError {
@@ -32,18 +40,35 @@ impl From<PagerError> for TreeError {
     }
 }
 
-/// Externally managed root metadata, not a crash-safe superblock.
+/// Root metadata. External checkpoints do not pin pages against reclamation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Checkpoint {
     pub root: Option<PageId>,
     pub len: usize,
     pub next_page: PageId,
+    pub next_epoch: Generation,
+}
+
+struct RootPin {
+    root: Option<PageId>,
+    epoch: Generation,
+}
+
+struct State {
+    next_epoch: Generation,
+    free: BTreeSet<PageId>,
+    roots: Vec<Weak<RootPin>>,
+    durable: Option<[Option<Superblock>; 2]>,
+    uncertain: bool,
 }
 
 struct Store {
     pager: Pager<Box<dyn PageDevice>>,
     next: AtomicU64,
     capacity: usize,
+    // Serialize physical mutations/publication/reclamation, not snapshot reads.
+    gate: Mutex<()>,
+    state: Mutex<State>,
 }
 
 impl Store {
@@ -51,15 +76,103 @@ impl Store {
         (self.capacity - NODE_HEADER) / 3
     }
 
-    fn read(&self, id: PageId) -> Result<Node, TreeError> {
+    fn raw(&self, id: PageId) -> Result<(Header, Vec<u8>), TreeError> {
         if id.0 < 2 || id.0 >= self.next.load(Ordering::Acquire) {
             return Err(TreeError::Corrupt("page outside allocated address range"));
         }
-        let (header, bytes) = self.pager.read(id, Generation(id.0))?;
-        if header.generation != Generation(id.0) {
-            return Err(TreeError::Corrupt("invalid page allocation epoch"));
-        }
+        let (header, bytes) = self.pager.read(id, Generation(u64::MAX))?;
+        if header.generation.0 == 0 { return Err(TreeError::Corrupt("zero allocation epoch")); }
+        Ok((header, bytes))
+    }
+
+    fn read(&self, id: PageId) -> Result<Node, TreeError> {
+        let (header, bytes) = self.raw(id)?;
         Node::decode(header.kind, &bytes, id, self.max_entry())
+    }
+
+    fn check_usable(&self) -> Result<(), TreeError> {
+        if self.state.lock().map_err(|_| TreeError::Poisoned)?.uncertain {
+            return Err(TreeError::PublicationUncertain);
+        }
+        Ok(())
+    }
+
+    fn pin(&self, root: Option<PageId>) -> Result<Arc<RootPin>, TreeError> {
+        let mut state = self.state.lock().map_err(|_| TreeError::Poisoned)?;
+        let pin = Arc::new(RootPin { root, epoch: state.next_epoch });
+        if state.roots.len() >= 256 && state.roots.len() % 64 == 0 {
+            state.roots.retain(|p| p.strong_count() != 0);
+        }
+        state.roots.push(Arc::downgrade(&pin));
+        Ok(pin)
+    }
+
+    fn write_raw(&self, kind: u16, bytes: &[u8]) -> Result<PageId, TreeError> {
+        if bytes.len() > self.capacity { return Err(TreeError::EntryTooLarge); }
+        let (id, epoch) = {
+            let mut state = self.state.lock().map_err(|_| TreeError::Poisoned)?;
+            if state.uncertain { return Err(TreeError::PublicationUncertain); }
+            let epoch = state.next_epoch;
+            state.next_epoch = epoch.next().ok_or(TreeError::AddressExhausted)?;
+            let id = if let Some(id) = state.free.pop_first() {
+                id
+            } else {
+                let next = self.next.load(Ordering::Relaxed);
+                self.next.store(next.checked_add(1).ok_or(TreeError::AddressExhausted)?, Ordering::Release);
+                PageId(next)
+            };
+            (id, epoch)
+        };
+        self.pager.write_unpublished(Header { kind, id, generation: epoch }, bytes)?;
+        Ok(id)
+    }
+
+    fn make_cell(&self, key: &[u8], value: Value) -> Result<Cell, TreeError> {
+        let max = self.max_entry();
+        if key.len().checked_add(14).is_none_or(|n| n > max) || value.len() > MAX_VALUE {
+            return Err(TreeError::EntryTooLarge);
+        }
+        if key.len() + value.len() + 10 <= max { return Ok(Cell::Inline(value)); }
+        if key.len() + 18 > max { return Err(TreeError::EntryTooLarge); }
+        let len = value.len();
+        let mut next = PageId(0);
+        for chunk in value.chunks(self.capacity - 8).rev() {
+            let mut payload = next.0.to_le_bytes().to_vec();
+            payload.extend_from_slice(chunk);
+            next = self.write_raw(OVERFLOW, &payload)?;
+        }
+        Ok(Cell::Overflow { head: next, len })
+    }
+
+    fn walk_overflow(&self, mut id: PageId, mut remaining: usize,
+        mut visit: impl FnMut(PageId, &[u8])) -> Result<(), TreeError> {
+        if remaining == 0 || remaining > MAX_VALUE { return Err(TreeError::Corrupt("invalid overflow length")); }
+        let mut seen = BTreeSet::new();
+        while remaining != 0 {
+            if !seen.insert(id) { return Err(TreeError::Corrupt("overflow cycle")); }
+            let (header, bytes) = self.raw(id)?;
+            let count = remaining.min(self.capacity - 8);
+            if header.kind != OVERFLOW || bytes.len() != count + 8 {
+                return Err(TreeError::Corrupt("invalid overflow page"));
+            }
+            let next = PageId(u64::from_le_bytes(bytes[..8].try_into().unwrap()));
+            visit(id, &bytes[8..]);
+            remaining -= count;
+            if (remaining == 0) != (next.0 == 0) { return Err(TreeError::Corrupt("invalid overflow termination")); }
+            id = next;
+        }
+        Ok(())
+    }
+
+    fn value(&self, cell: &Cell) -> Result<Value, TreeError> {
+        match cell {
+            Cell::Inline(value) => Ok(value.clone()),
+            Cell::Overflow { head, len } => {
+                let mut value = Vec::with_capacity(*len);
+                self.walk_overflow(*head, *len, |_, chunk| value.extend_from_slice(chunk))?;
+                Ok(value)
+            }
+        }
     }
 
     fn read_child(&self, child: &Child, level: u16) -> Result<Node, TreeError> {
@@ -76,10 +189,7 @@ impl Store {
         if bytes.len() > self.capacity {
             return Err(TreeError::EntryTooLarge);
         }
-        let id = PageId(self.next.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
-            .map_err(|_| TreeError::AddressExhausted)?);
-        // IDs are reserved once, even if a write fails. Never overwrite a page.
-        self.pager.write_unpublished(Header { kind, id, generation: Generation(id.0) }, &bytes)?;
+        let id = self.write_raw(kind, &bytes)?;
         Ok(Child { min, id })
     }
 
@@ -103,6 +213,7 @@ pub struct Tree {
     store: Arc<Store>,
     root: Option<PageId>,
     len: usize,
+    _pin: Arc<RootPin>,
 }
 
 impl fmt::Debug for Tree {
@@ -119,40 +230,52 @@ impl Default for Tree {
 }
 
 impl Tree {
-    /// Create on a fresh, exclusively owned device. Pages 0 and 1 are reserved
-    /// for future superblocks. Never use this to open an existing tree.
+    /// Create on a fresh, exclusively owned device, without durable publication.
     pub fn new(device: impl PageDevice + 'static) -> Result<Self, TreeError> {
-        Self::reopen(device, Checkpoint { root: None, len: 0, next_page: PageId(2) })
+        Self::reopen(device, Checkpoint { root: None, len: 0, next_page: PageId(2), next_epoch: Generation(1) })
     }
 
-    /// Reattach an externally retained root and allocation high-water mark.
-    /// The caller must ensure the device is exclusive and next_page exceeds
-    /// ALL previously allocated addresses, including abandoned branches.
-    /// This is not crash recovery or durable root publication.
+    /// External checkpoints require exclusive ownership. They do not survive
+    /// reclamation unless a live root handle or superblock protects their pages.
     pub fn reopen(device: impl PageDevice + 'static, checkpoint: Checkpoint) -> Result<Self, TreeError> {
         let size = device.page_size();
-        if !(128..=65536).contains(&size) {
-            return Err(TreeError::InvalidPageSize);
-        }
-        if checkpoint.next_page.0 < 2
+        Self::from_parts(Pager::new(Box::new(device) as Box<dyn PageDevice>)?, size, checkpoint, None)
+    }
+
+    fn from_parts(pager: Pager<Box<dyn PageDevice>>, size: usize, checkpoint: Checkpoint,
+        durable: Option<[Option<Superblock>; 2]>) -> Result<Self, TreeError> {
+        if !(128..=65536).contains(&size) { return Err(TreeError::InvalidPageSize); }
+        Self::validate_checkpoint(checkpoint)?;
+        let store = Arc::new(Store {
+            pager,
+            next: AtomicU64::new(checkpoint.next_page.0),
+            capacity: size - HEADER_LEN,
+            gate: Mutex::new(()),
+            state: Mutex::new(State { next_epoch: checkpoint.next_epoch, free: BTreeSet::new(),
+                roots: Vec::new(), durable, uncertain: false }),
+        });
+        if let Some(id) = checkpoint.root { store.read(id)?; }
+        let pin = store.pin(checkpoint.root)?;
+        Ok(Self { store, root: checkpoint.root, len: checkpoint.len, _pin: pin })
+    }
+
+    fn validate_checkpoint(checkpoint: Checkpoint) -> Result<(), TreeError> {
+        if checkpoint.next_page.0 < 2 || checkpoint.next_epoch.0 == 0
             || checkpoint.root.is_some() != (checkpoint.len != 0)
             || checkpoint.root.is_some_and(|id| id.0 < 2 || id >= checkpoint.next_page) {
             return Err(TreeError::InvalidCheckpoint);
         }
-        let store = Arc::new(Store {
-            pager: Pager::new(Box::new(device) as Box<dyn PageDevice>)?,
-            next: AtomicU64::new(checkpoint.next_page.0),
-            capacity: size - HEADER_LEN,
-        });
-        if let Some(id) = checkpoint.root {
-            store.read(id)?;
-        }
-        Ok(Self { store, root: checkpoint.root, len: checkpoint.len })
+        Ok(())
     }
 
     pub fn checkpoint(&self) -> Checkpoint {
-        Checkpoint { root: self.root, len: self.len, next_page: PageId(self.store.next.load(Ordering::Acquire)) }
+        let state = self.store.state.lock().unwrap_or_else(|e| e.into_inner());
+        Checkpoint { root: self.root, len: self.len, next_page: PageId(self.store.next.load(Ordering::Acquire)), next_epoch: state.next_epoch }
     }
+
+    pub fn ensure_usable(&self) -> Result<(), TreeError> { self.store.check_usable() }
+
+    pub fn clear_cache(&self) -> Result<(), TreeError> { Ok(self.store.pager.clear_cache()?) }
 
     /// Flush pages only; callers must publish root metadata separately.
     pub fn flush(&self) -> Result<(), TreeError> {
@@ -172,7 +295,7 @@ impl Tree {
         let mut node = self.store.read(id)?;
         loop {
             match node {
-                Node::Leaf(rows) => return Ok(rows.binary_search_by(|(k, _)| k.as_slice().cmp(key)).ok().map(|i| rows[i].1.clone())),
+                Node::Leaf(rows) => return rows.binary_search_by(|(k, _)| k.as_slice().cmp(key)).ok().map(|i| self.store.value(&rows[i].1)).transpose(),
                 Node::Branch { level, children } => {
                     node = self.store.read_child(&children[child_index(&children, key)], level - 1)?;
                 }
@@ -180,14 +303,12 @@ impl Tree {
         }
     }
 
-    /// Conservative inline limits guarantee a two-way byte split for variable
-    /// length entries. Overflow records are intentionally not supported yet.
+    /// Oversized values use immutable overflow chains; keys remain inline.
     pub fn insert(&mut self, key: Key, value: Value) -> Result<Option<Value>, TreeError> {
-        let max = self.store.max_entry();
-        if key.len().checked_add(12).is_none_or(|n| n > max)
-            || key.len().checked_add(value.len()).and_then(|n| n.checked_add(8)).is_none_or(|n| n > max) {
-            return Err(TreeError::EntryTooLarge);
-        }
+        let store = Arc::clone(&self.store);
+        let _guard = store.gate.lock().map_err(|_| TreeError::Poisoned)?;
+        store.check_usable()?;
+        let value = store.make_cell(&key, value)?;
         let (children, level, old) = match self.root {
             None => (self.store.pack(Node::Leaf(vec![(key, value)]))?, 0, None),
             Some(id) => {
@@ -199,15 +320,16 @@ impl Tree {
         };
         let len = if old.is_none() { self.len.checked_add(1).ok_or(TreeError::AddressExhausted)? } else { self.len };
         let root = self.finish_root(children, level)?;
+        self._pin = store.pin(root)?;
         self.root = root;
         self.len = len;
         Ok(old)
     }
 
-    fn insert_node(&self, mut node: Node, key: Key, value: Value) -> Result<(Vec<Child>, Option<Value>), TreeError> {
+    fn insert_node(&self, mut node: Node, key: Key, value: Cell) -> Result<(Vec<Child>, Option<Value>), TreeError> {
         let old = match &mut node {
             Node::Leaf(rows) => match rows.binary_search_by(|(k, _)| k.cmp(&key)) {
-                Ok(i) => Some(std::mem::replace(&mut rows[i].1, value)),
+                Ok(i) => Some(self.store.value(&std::mem::replace(&mut rows[i].1, value))?),
                 Err(i) => { rows.insert(i, (key, value)); None }
             },
             Node::Branch { level, children } => {
@@ -222,12 +344,16 @@ impl Tree {
     }
 
     pub fn remove(&mut self, key: &[u8]) -> Result<Option<Value>, TreeError> {
+        let store = Arc::clone(&self.store);
+        let _guard = store.gate.lock().map_err(|_| TreeError::Poisoned)?;
+        store.check_usable()?;
         let Some(id) = self.root else { return Ok(None) };
         let node = self.store.read(id)?;
         let level = node.level();
         let Some((children, value)) = self.remove_node(node, key)? else { return Ok(None) };
         let root = self.finish_root(children, level)?;
         let len = self.len.checked_sub(1).ok_or(TreeError::Corrupt("invalid root length"))?;
+        self._pin = store.pin(root)?;
         self.root = root;
         self.len = len;
         Ok(Some(value))
@@ -237,7 +363,7 @@ impl Tree {
         let value = match &mut node {
             Node::Leaf(rows) => {
                 let Ok(i) = rows.binary_search_by(|(k, _)| k.as_slice().cmp(key)) else { return Ok(None) };
-                rows.remove(i).1
+                self.store.value(&rows.remove(i).1)?
             }
             Node::Branch { level, children } => {
                 let i = child_index(children, key);
@@ -294,3 +420,6 @@ impl Tree {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod crash_tests;

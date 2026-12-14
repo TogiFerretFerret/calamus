@@ -1,9 +1,9 @@
-//! Volatile, coarse-grained optimistic transaction reference implementation.
+//! Coarse-grained optimistic transactions with optional durable publication.
 //! Concurrent transactions execute on independent snapshots. A writer commits
 //! only if its base generation is current; this conservatively rejects all
 //! concurrent committed writes, including non-overlapping writes.
 //! Read-only transactions serialize at snapshot acquisition.
-//! No disk durability, process sharing, or MVSG validation yet.
+//! No cross-process coordination, group commit or MVSG validation yet.
 
 use calamus_tree::{Key, Tree, TreeError, Value};
 use calamus_types::Generation;
@@ -49,13 +49,28 @@ pub struct Transaction {
 }
 
 impl Database {
-    /// Attach an exclusively owned tree; transaction publication remains volatile.
-    pub fn from_tree(tree: Tree) -> Self {
-        Self { current: Arc::new(Mutex::new(Snapshot { generation: Generation(0), tree })) }
+    /// Attach an exclusively owned tree. Durable trees publish before commit returns.
+    pub fn from_tree(tree: Tree) -> Result<Self, TxnError> {
+        let generation = tree.durable_generation()?.unwrap_or(Generation(0));
+        Ok(Self { current: Arc::new(Mutex::new(Snapshot { generation, tree })) })
+    }
+
+    pub fn create_file(path: impl AsRef<std::path::Path>) -> Result<Self, TxnError> {
+        Self::from_tree(Tree::create_file(path)?)
+    }
+
+    pub fn open_file(path: impl AsRef<std::path::Path>) -> Result<Self, TxnError> {
+        Self::from_tree(Tree::open_file(path)?)
+    }
+
+    pub fn reclaim(&self) -> Result<calamus_tree::ReclaimStats, TxnError> {
+        Ok(self.snapshot()?.tree.reclaim()?)
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, TxnError> {
-        Ok(self.current.lock().map_err(|_| TxnError::Poisoned)?.clone())
+        let current = self.current.lock().map_err(|_| TxnError::Poisoned)?;
+        current.tree.ensure_usable()?;
+        Ok(current.clone())
     }
 
     pub fn begin(&self) -> Result<Transaction, TxnError> {
@@ -88,6 +103,7 @@ impl Transaction {
     pub fn abort(self) {}
 
     pub fn commit(mut self) -> Result<Generation, TxnError> {
+        self.snapshot.tree.ensure_usable()?;
         let base = self.snapshot.generation;
         if !self.dirty {
             return Ok(base);
@@ -98,6 +114,9 @@ impl Transaction {
         }
         self.snapshot.generation = base.next().ok_or(TxnError::GenerationExhausted)?;
         let generation = self.snapshot.generation;
+        if self.snapshot.tree.durable_generation()?.is_some() {
+            self.snapshot.tree.publish(generation)?;
+        }
         *current = self.snapshot;
         Ok(generation)
     }

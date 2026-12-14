@@ -1,10 +1,10 @@
-//! Validated page I/O. Publication, caching and durable allocation are future
-//! work. The caller must ensure exclusive ownership of unpublished pages.
+//! Validated page I/O with a bounded CLOCK cache.
+//! The caller must ensure exclusive ownership of unpublished pages.
 
 use calamus_format::{self as format, Header, PageError};
 use calamus_io::PageDevice;
 use calamus_types::{Generation, PageId};
-use std::io;
+use std::{collections::HashMap, io, sync::Mutex};
 
 #[derive(Debug)]
 pub enum PagerError {
@@ -26,19 +26,82 @@ impl From<PageError> for PagerError {
     }
 }
 
+struct Cached {
+    header: Header,
+    payload: Vec<u8>,
+    used: bool,
+}
+
+struct Cache {
+    capacity: usize,
+    entries: HashMap<PageId, Cached>,
+    slots: Vec<PageId>,
+    hand: usize,
+}
+
+impl Cache {
+    fn new(capacity: usize) -> Self {
+        Self { capacity, entries: HashMap::new(), slots: Vec::new(), hand: 0 }
+    }
+
+    fn invalidate(&mut self, id: PageId) {
+        self.entries.remove(&id);
+        if let Some(i) = self.slots.iter().position(|&page| page == id) {
+            self.slots.swap_remove(i);
+            if self.hand >= self.slots.len() { self.hand = 0; }
+        }
+    }
+
+    fn insert(&mut self, header: Header, payload: Vec<u8>) {
+        if self.capacity == 0 { return; }
+        self.invalidate(header.id);
+        if self.slots.len() == self.capacity {
+            loop {
+                let id = self.slots[self.hand];
+                let entry = self.entries.get_mut(&id).expect("CLOCK slot exists");
+                if entry.used {
+                    entry.used = false;
+                    self.hand = (self.hand + 1) % self.slots.len();
+                } else {
+                    self.entries.remove(&id);
+                    self.slots[self.hand] = header.id;
+                    self.hand = (self.hand + 1) % self.slots.len();
+                    break;
+                }
+            }
+        } else {
+            self.slots.push(header.id);
+        }
+        self.entries.insert(header.id, Cached { header, payload, used: true });
+    }
+}
+
 pub struct Pager<D> {
     device: D,
+    cache: Mutex<Cache>,
 }
 
 impl<D: PageDevice> Pager<D> {
     pub fn new(device: D) -> Result<Self, PagerError> {
+        Self::with_cache(device, 128)
+    }
+
+    pub fn with_cache(device: D, capacity: usize) -> Result<Self, PagerError> {
         if device.page_size() < format::HEADER_LEN {
             return Err(PageError::Size.into());
         }
-        Ok(Self { device })
+        Ok(Self { device, cache: Mutex::new(Cache::new(capacity)) })
     }
 
     pub fn read(&self, id: PageId, maximum: Generation) -> Result<(Header, Vec<u8>), PagerError> {
+        let mut cache = self.cache.lock().map_err(|_| io::Error::other("cache poisoned"))?;
+        if let Some(entry) = cache.entries.get_mut(&id) {
+            if entry.header.generation > maximum {
+                return Err(PagerError::FutureGeneration { maximum, actual: entry.header.generation });
+            }
+            entry.used = true;
+            return Ok((entry.header, entry.payload.clone()));
+        }
         let mut page = vec![0; self.device.page_size()];
         self.device.read_page(id, &mut page)?;
         let (header, payload) = format::decode(&page)?;
@@ -48,6 +111,7 @@ impl<D: PageDevice> Pager<D> {
         if header.generation > maximum {
             return Err(PagerError::FutureGeneration { maximum, actual: header.generation });
         }
+        cache.insert(header, payload.to_vec());
         Ok((header, payload.to_vec()))
     }
 
@@ -56,8 +120,20 @@ impl<D: PageDevice> Pager<D> {
     pub fn write_unpublished(&self, header: Header, payload: &[u8]) -> Result<(), PagerError> {
         let mut page = vec![0; self.device.page_size()];
         format::encode(&mut page, header, payload)?;
+        let mut cache = self.cache.lock().map_err(|_| io::Error::other("cache poisoned"))?;
+        cache.invalidate(header.id);
         self.device.write_page(header.id, &page)?;
         Ok(())
+    }
+
+    pub fn clear_cache(&self) -> Result<(), PagerError> {
+        let mut cache = self.cache.lock().map_err(|_| io::Error::other("cache poisoned"))?;
+        *cache = Cache::new(cache.capacity);
+        Ok(())
+    }
+
+    pub fn cached_pages(&self) -> Result<usize, PagerError> {
+        Ok(self.cache.lock().map_err(|_| io::Error::other("cache poisoned"))?.entries.len())
     }
 
     /// Device flush, not transaction commit or root publication.
@@ -91,3 +167,6 @@ mod tests {
         assert!(matches!(pager.read(PageId(4), Generation(1)), Err(PagerError::WrongPage { .. })));
     }
 }
+
+#[cfg(test)]
+mod cache_tests;

@@ -31,7 +31,7 @@ Future crate boundaries: alloc, pager, tree, mvcc, graph, txn, catalog, schema, 
 
 ## Explicitly provisional decisions
 
-The initial page envelope and primitive key encodings are experiments. No persisted-format compatibility is promised. MIT licensing is accepted. No stable public database API, crash safety or transaction semantics are implemented by this milestone.
+The initial page envelope and primitive key encodings are experiments. No persisted-format compatibility is promised. MIT licensing is accepted. The public database API and disk format remain unstable. Baseline durable publication, recovery, coarse transaction validation and root-aware reclamation are implemented; production crash safety and concurrency still require verification. See ../rfc-status.md.
 
 ## Verification
 

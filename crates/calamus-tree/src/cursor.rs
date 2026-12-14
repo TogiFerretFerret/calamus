@@ -1,4 +1,4 @@
-use crate::{Row, Tree, TreeError, node::{Child, Node, child_index}};
+use crate::{Row, Tree, TreeError, node::{Child, Node, StoredRow, child_index}};
 
 /// Stack-based snapshot cursor. No mutable leaf sibling links.
 /// Errors terminate the iterator after being returned once.
@@ -7,7 +7,7 @@ pub struct Cursor {
     lower: Option<Vec<u8>>,
     prefix: Option<Vec<u8>>,
     stack: Vec<(u16, std::vec::IntoIter<Child>)>,
-    leaf: std::vec::IntoIter<Row>,
+    leaf: std::vec::IntoIter<StoredRow>,
     started: bool,
     done: bool,
 }
@@ -56,7 +56,7 @@ impl Cursor {
                 if self.prefix.as_ref().is_some_and(|p| !row.0.starts_with(p)) {
                     return Ok(None);
                 }
-                return Ok(Some(row));
+                return Ok(Some((row.0, self.tree.store.value(&row.1)?)));
             }
             let Some((level, remaining)) = self.stack.last_mut() else { return Ok(None) };
             if let Some(child) = remaining.next() {

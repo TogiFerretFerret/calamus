@@ -1,5 +1,5 @@
 //! Experimental Calamus page-backed database and storage primitives.
-//! Default devices are volatile; durable root publication is not implemented.
+//! Default devices are volatile; file databases use alternating durable superblocks.
 
 extern crate self as calamus;
 
