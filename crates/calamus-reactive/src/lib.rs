@@ -32,7 +32,7 @@ pub struct LiveQuery {
 impl LiveQuery {
     pub fn subscribe(db: Database, plan: Plan) -> Result<Self, TxnError> {
         let snapshot = db.snapshot()?;
-        let rows = execute(&snapshot, &plan);
+        let rows = execute(&snapshot, &plan)?;
         Ok(Self { db, plan, generation: snapshot.generation(), rows })
     }
 
@@ -50,7 +50,7 @@ impl LiveQuery {
         if to == self.generation {
             return Ok(None);
         }
-        let next = execute(&snapshot, &self.plan);
+        let next = execute(&snapshot, &self.plan)?;
         let changes = diff(&self.rows, &next);
         let from = self.generation;
         self.rows = next;
@@ -91,12 +91,12 @@ mod tests {
     fn reports_committed_changes_only() {
         let db = Database::default();
         let mut txn = db.begin().unwrap();
-        txn.put(b"a".to_vec(), vec![1]);
+        txn.put(b"a".to_vec(), vec![1]).unwrap();
         txn.commit().unwrap();
         let mut live = LiveQuery::subscribe(db.clone(), plan(Query { predicate: Expr::True, limit: None })).unwrap();
         let mut txn = db.begin().unwrap();
-        txn.put(b"a".to_vec(), vec![2]);
-        txn.put(b"b".to_vec(), vec![3]);
+        txn.put(b"a".to_vec(), vec![2]).unwrap();
+        txn.put(b"b".to_vec(), vec![3]).unwrap();
         assert_eq!(live.poll().unwrap(), None);
         txn.commit().unwrap();
         let delta = live.poll().unwrap().unwrap();
@@ -107,7 +107,7 @@ mod tests {
             Change::Insert((b"b".to_vec(), vec![3])),
         ]);
         let mut txn = db.begin().unwrap();
-        txn.delete(b"a");
+        txn.delete(b"a").unwrap();
         txn.commit().unwrap();
         assert_eq!(live.poll().unwrap().unwrap().changes, vec![Change::Delete((b"a".to_vec(), vec![2]))]);
     }

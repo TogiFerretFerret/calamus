@@ -1,32 +1,33 @@
-//! Ordered reference query execution over an immutable tree view.
+//! Ordered query execution over a fallible page-backed snapshot.
 
 use calamus_plan::{Access, Plan};
 pub use calamus_tree::Row;
-use calamus_tree::Tree;
+use calamus_tree::{Tree, TreeError};
 use calamus_txn::Snapshot;
 
-pub fn execute(snapshot: &Snapshot, plan: &Plan) -> Vec<Row> {
+pub fn execute(snapshot: &Snapshot, plan: &Plan) -> Result<Vec<Row>, TreeError> {
     execute_tree(snapshot.tree(), plan)
 }
 
-/// Can also execute against a transaction's private view for read-own-writes.
-pub fn execute_tree(tree: &Tree, plan: &Plan) -> Vec<Row> {
+pub fn execute_tree(tree: &Tree, plan: &Plan) -> Result<Vec<Row>, TreeError> {
     let query = plan.query();
     let limit = query.limit.unwrap_or(usize::MAX);
-    if limit == 0 {
-        return Vec::new();
-    }
-    let candidates: Box<dyn Iterator<Item = (&[u8], &[u8])> + '_> = match plan.access() {
-        Access::Point(key) => Box::new(tree.get(key).into_iter().map(move |v| (key.as_slice(), v))),
+    if limit == 0 { return Ok(Vec::new()); }
+    let candidates: Box<dyn Iterator<Item = Result<Row, TreeError>>> = match plan.access() {
+        Access::Point(key) => Box::new(tree.get(key)?.map(|v| Ok((key.clone(), v))).into_iter()),
         Access::Prefix(prefix) => Box::new(tree.prefix(prefix)),
         Access::FullScan => Box::new(tree.scan()),
     };
-    candidates.filter(|(key, value)| query.predicate.matches(key, value))
-        .take(limit)
-        .map(|(key, value)| (key.to_vec(), value.to_vec()))
-        .collect()
+    let mut rows = Vec::new();
+    for candidate in candidates {
+        let (key, value) = candidate?;
+        if query.predicate.matches(&key, &value) {
+            rows.push((key, value));
+            if rows.len() == limit { break; }
+        }
+    }
+    Ok(rows)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -35,15 +36,15 @@ mod tests {
     #[test]
     fn residual_filter_precedes_limit() {
         let mut tree = Tree::default();
-        tree.insert(b"a1".to_vec(), vec![0]);
-        tree.insert(b"a2".to_vec(), vec![1]);
-        tree.insert(b"a3".to_vec(), vec![1]);
+        tree.insert(b"a1".to_vec(), vec![0]).unwrap();
+        tree.insert(b"a2".to_vec(), vec![1]).unwrap();
+        tree.insert(b"a3".to_vec(), vec![1]).unwrap();
         let p = plan(Query {
             predicate: Expr::And(Box::new(Expr::KeyPrefix(b"a".to_vec())), Box::new(Expr::ValueEq(vec![1]))),
             limit: Some(1),
         });
-        assert_eq!(execute_tree(&tree, &p), vec![(b"a2".to_vec(), vec![1])]);
+        assert_eq!(execute_tree(&tree, &p).unwrap(), vec![(b"a2".to_vec(), vec![1])]);
         let p = plan(Query { predicate: Expr::True, limit: Some(0) });
-        assert!(execute_tree(&tree, &p).is_empty());
+        assert!(execute_tree(&tree, &p).unwrap().is_empty());
     }
 }

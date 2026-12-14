@@ -17,6 +17,13 @@ pub trait PageDevice: Send + Sync {
     fn flush(&self) -> io::Result<()>;
 }
 
+impl<T: PageDevice + ?Sized> PageDevice for Box<T> {
+    fn page_size(&self) -> usize { (**self).page_size() }
+    fn read_page(&self, id: PageId, out: &mut [u8]) -> io::Result<()> { (**self).read_page(id, out) }
+    fn write_page(&self, id: PageId, page: &[u8]) -> io::Result<()> { (**self).write_page(id, page) }
+    fn flush(&self) -> io::Result<()> { (**self).flush() }
+}
+
 /// Sparse, volatile reference device. Flush is a no-op; no crash durability.
 pub struct MemoryDevice {
     size: usize,

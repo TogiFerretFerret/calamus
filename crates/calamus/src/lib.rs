@@ -1,10 +1,10 @@
-//! Experimental Calamus reference database and storage primitives.
-//! The database is volatile; durable storage is not connected yet.
+//! Experimental Calamus page-backed database and storage primitives.
+//! Default devices are volatile; durable root publication is not implemented.
 
 extern crate self as calamus;
 
 mod collection;
-pub use collection::Collection;
+pub use collection::{Collection, CollectionError};
 
 pub use calamus_alloc as alloc;
 pub use calamus_format as format;

@@ -4,12 +4,12 @@ use std::{env, process::ExitCode};
 fn demo() -> Result<(), calamus::TxnError> {
     let db = Database::default();
     let mut tx = db.begin()?;
-    tx.put(b"assignment/1".to_vec(), b"Math homework".to_vec());
-    tx.put(b"assignment/2".to_vec(), b"History reading".to_vec());
+    tx.put(b"assignment/1".to_vec(), b"Math homework".to_vec())?;
+    tx.put(b"assignment/2".to_vec(), b"History reading".to_vec())?;
     let generation = tx.commit()?;
     let p = plan(Query { predicate: Expr::KeyPrefix(b"assignment/".to_vec()), limit: None });
     println!("Volatile demo, generation {}", generation.0);
-    for (key, value) in execute(&db.snapshot()?, &p) {
+    for (key, value) in execute(&db.snapshot()?, &p)? {
         println!("{} = {}", String::from_utf8_lossy(&key), String::from_utf8_lossy(&value));
     }
     Ok(())

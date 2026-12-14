@@ -13,3 +13,5 @@ workspace = true
 calamus-types.workspace = true
 calamus-key.workspace = true
 calamus-pager.workspace = true
+calamus-format.workspace = true
+calamus-io.workspace = true

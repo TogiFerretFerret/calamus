@@ -20,7 +20,7 @@ fn typed_collections_query_and_reactivity() {
     c.put(&mut tx, b"1", &"Math".to_owned()).unwrap();
     assert_eq!(a.get_in(&tx, b"1").unwrap().as_deref(), Some("Math homework"));
     assert_eq!(live.poll().unwrap(), None);
-    assert_eq!(tx.commit(), Ok(Generation(1)));
+    assert_eq!(tx.commit().unwrap(), Generation(1));
     let snapshot = db.snapshot().unwrap();
     assert_eq!(a.get(&snapshot, b"1").unwrap().as_deref(), Some("Math homework"));
     assert_eq!(c.get(&snapshot, b"1").unwrap().as_deref(), Some("Math"));
@@ -29,7 +29,7 @@ fn typed_collections_query_and_reactivity() {
     ]);
     assert_eq!(live.rows().len(), 1);
     let mut tx = db.begin().unwrap();
-    assert!(a.delete(&mut tx, b"1"));
+    assert!(a.delete(&mut tx, b"1").unwrap());
     tx.commit().unwrap();
     assert!(a.get(&db.snapshot().unwrap(), b"1").unwrap().is_none());
     assert!(c.get(&db.snapshot().unwrap(), b"1").unwrap().is_some());

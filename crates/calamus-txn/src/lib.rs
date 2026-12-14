@@ -5,7 +5,7 @@
 //! Read-only transactions serialize at snapshot acquisition.
 //! No disk durability, process sharing, or MVSG validation yet.
 
-use calamus_tree::{Key, Tree, Value};
+use calamus_tree::{Key, Tree, TreeError, Value};
 use calamus_types::Generation;
 use std::sync::{Arc, Mutex};
 
@@ -30,11 +30,16 @@ pub struct Database {
     current: Arc<Mutex<Snapshot>>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub enum TxnError {
     Conflict { base: Generation, current: Generation },
     GenerationExhausted,
     Poisoned,
+    Tree(TreeError),
+}
+
+impl From<TreeError> for TxnError {
+    fn from(error: TreeError) -> Self { Self::Tree(error) }
 }
 
 pub struct Transaction {
@@ -44,6 +49,11 @@ pub struct Transaction {
 }
 
 impl Database {
+    /// Attach an exclusively owned tree; transaction publication remains volatile.
+    pub fn from_tree(tree: Tree) -> Self {
+        Self { current: Arc::new(Mutex::new(Snapshot { generation: Generation(0), tree })) }
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot, TxnError> {
         Ok(self.current.lock().map_err(|_| TxnError::Poisoned)?.clone())
     }
@@ -58,18 +68,20 @@ impl Transaction {
         &self.snapshot.tree
     }
 
-    pub fn get(&self, key: &[u8]) -> Option<&[u8]> {
-        self.view().get(key)
+    pub fn get(&self, key: &[u8]) -> Result<Option<Value>, TxnError> {
+        Ok(self.view().get(key)?)
     }
 
-    pub fn put(&mut self, key: Key, value: Value) -> Option<Value> {
+    pub fn put(&mut self, key: Key, value: Value) -> Result<Option<Value>, TxnError> {
+        let old = self.snapshot.tree.insert(key, value)?;
         self.dirty = true;
-        self.snapshot.tree.insert(key, value)
+        Ok(old)
     }
 
-    pub fn delete(&mut self, key: &[u8]) -> Option<Value> {
-        self.dirty = true;
-        self.snapshot.tree.remove(key)
+    pub fn delete(&mut self, key: &[u8]) -> Result<Option<Value>, TxnError> {
+        let old = self.snapshot.tree.remove(key)?;
+        self.dirty |= old.is_some();
+        Ok(old)
     }
 
     /// Dropping a transaction is equivalent to aborting it.
@@ -101,16 +113,16 @@ mod tests {
         let old = db.snapshot().unwrap();
         let mut a = db.begin().unwrap();
         let mut b = db.begin().unwrap();
-        a.put(vec![1], vec![2]);
-        b.put(vec![3], vec![4]);
-        assert_eq!(a.get(&[1]), Some([2].as_slice()));
-        assert_eq!(a.commit(), Ok(Generation(1)));
+        a.put(vec![1], vec![2]).unwrap();
+        b.put(vec![3], vec![4]).unwrap();
+        assert_eq!(a.get(&[1]).unwrap(), Some(vec![2]));
+        assert_eq!(a.commit().unwrap(), Generation(1));
         assert!(matches!(b.commit(), Err(TxnError::Conflict { .. })));
-        assert_eq!(old.tree().get(&[1]), None);
+        assert_eq!(old.tree().get(&[1]).unwrap(), None);
         let mut c = db.begin().unwrap();
-        c.delete(&[1]);
+        c.delete(&[1]).unwrap();
         c.abort();
-        assert_eq!(db.snapshot().unwrap().tree().get(&[1]), Some([2].as_slice()));
+        assert_eq!(db.snapshot().unwrap().tree().get(&[1]).unwrap(), Some(vec![2]));
     }
 
     #[test]
@@ -118,9 +130,9 @@ mod tests {
         let db = Database::default();
         let read = db.begin().unwrap();
         let mut write = db.begin().unwrap();
-        write.put(vec![1], vec![2]);
+        write.put(vec![1], vec![2]).unwrap();
         write.commit().unwrap();
-        assert_eq!(read.commit(), Ok(Generation(0)));
+        assert_eq!(read.commit().unwrap(), Generation(0));
     }
 
     #[test]
@@ -128,10 +140,10 @@ mod tests {
         let db = Database::default();
         let mut a = db.begin().unwrap();
         let mut b = db.begin().unwrap();
-        assert_eq!(a.view().prefix(b"block/").count(), 0);
-        assert_eq!(b.view().prefix(b"block/").count(), 0);
-        a.put(b"block/a".to_vec(), vec![1]);
-        b.put(b"block/b".to_vec(), vec![1]);
+        assert_eq!(a.view().prefix(b"block/").collect::<Result<Vec<_>, _>>().unwrap().len(), 0);
+        assert_eq!(b.view().prefix(b"block/").collect::<Result<Vec<_>, _>>().unwrap().len(), 0);
+        a.put(b"block/a".to_vec(), vec![1]).unwrap();
+        b.put(b"block/b".to_vec(), vec![1]).unwrap();
         a.commit().unwrap();
         assert!(matches!(b.commit(), Err(TxnError::Conflict { .. })));
     }
