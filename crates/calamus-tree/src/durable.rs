@@ -1,7 +1,7 @@
 //! Alternating checksummed superblocks. Acknowledgement follows the second
 //! flush. An ambiguous failure freezes mutation/reclamation until reopen.
 
-use crate::{Checkpoint, Generation, PageId, Tree, TreeError, metadata::Metadata};
+use crate::{Checkpoint, Generation, PageId, Tree, TreeError, metadata::{Metadata,Segment}};
 use calamus_format::{Header, DEFAULT_PAGE_SIZE};
 use calamus_io::{FileDevice, PageDevice};
 use calamus_pager::{Pager, PagerError};
@@ -166,7 +166,7 @@ impl Tree {
             state.durable.as_ref().and_then(|slots| slots.iter().flatten().max_by_key(|s| s.generation)).and_then(|s| s.metadata)
         };
         match metadata {
-            Some((head, len)) => Ok(Metadata::decode(&self.store.read_metadata(head, len)?)?.feed),
+            Some((head, len)) => self.store.read_feed(Metadata::decode(&self.store.read_metadata(head, len)?)?),
             None => Ok(Vec::new()),
         }
     }
@@ -180,6 +180,12 @@ impl Tree {
     /// Publish a contiguous group of logical commits with one physical flush pair.
     /// Metadata is opaque to the tree except for the checked allocator envelope.
     pub fn publish_batch(&self, first: Generation, generation: Generation, feed: &[u8]) -> Result<(), TreeError> {
+        self.publish_feed_segments(first,generation,feed,&[])
+    }
+
+    /// Publish a feed prefix and ordered immutable logical segments. Existing
+    /// segments are reused only if their exact contents match.
+    pub fn publish_feed_segments(&self,first:Generation,generation:Generation,feed:&[u8],parts:&[(u64,Vec<u8>)])->Result<(),TreeError>{
         let _gate = self.store.gate.lock().map_err(|_| TreeError::Poisoned)?;
         self.ensure_usable()?;
         let previous = {
@@ -194,7 +200,22 @@ impl Tree {
             let state = self.store.state.lock().map_err(|_| TreeError::Poisoned)?;
             state.free.free_extents().take(65536).collect()
         };
-        let bytes = Metadata { extents, feed: feed.to_vec() }.encode()?;
+        let mut segments=Vec::new();
+        if !parts.is_empty(){
+            if parts.len()>256{return Err(TreeError::EntryTooLarge)}
+            let old=if let Some((head,len))=previous.metadata{Metadata::decode(&self.store.read_metadata(head,len)?)?.segments}else{Vec::new()};
+            let mut total=feed.len();let mut last=None;
+            for (g,bytes) in parts{
+                total=total.checked_add(bytes.len()).ok_or(TreeError::EntryTooLarge)?;
+                if bytes.is_empty()||total>crate::node::MAX_VALUE||last.is_some_and(|n|*g<=n){return Err(TreeError::EntryTooLarge)}
+                last=Some(*g);
+                let reuse=old.binary_search_by_key(g,|s|s.generation).ok().map(|i|old[i]);
+                let segment=if let Some(s)=reuse && s.len==bytes.len() && self.store.read_metadata(s.head,s.len)?==*bytes{s}
+                    else{Segment{generation:*g,head:self.store.write_metadata(bytes)?,len:bytes.len()}};
+                segments.push(segment);
+            }
+        }
+        let bytes = Metadata { extents, feed: feed.to_vec(),segments }.encode()?;
         let metadata = Some((self.store.write_metadata(&bytes)?, bytes.len()));
         let next = Superblock { generation, checkpoint: self.checkpoint(), slot: 1 - previous.slot, metadata };
         let result = (|| {

@@ -138,7 +138,8 @@ impl Database {
             // Bounded collection work per group, before acknowledgement.
             if dirty_count != 0 { current.tree.reclaim_step(32)?; }
             if self.durable && dirty_count != 0 {
-                current.tree.publish_batch(first.expect("accepted generation exists"), current.generation, &history.encode_feed()?)?;
+                let (prefix,parts)=history.encode_feed_segments()?;
+                current.tree.publish_feed_segments(first.expect("accepted generation exists"),current.generation,&prefix,&parts)?;
             }
             Ok::<(), TreeError>(())
         })();

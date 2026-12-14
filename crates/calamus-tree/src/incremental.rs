@@ -1,7 +1,7 @@
 //! Incremental mark/sweep with a fixed allocation frontier. While a collection
 //! is in progress, new writes append beyond that frontier; existing free
 //! extents are not reused until the new map is installed.
-use crate::{Cell, Node, PageId, Tree, TreeError, node::{LEAF, BRANCH, OVERFLOW}, metadata::METADATA};
+use crate::{Cell, Node, PageId, Tree, TreeError, node::{LEAF, BRANCH, OVERFLOW}, metadata::{METADATA,Metadata}};
 use calamus_alloc::{Extent, ExtentAllocator};
 use std::{collections::BTreeSet, sync::atomic::Ordering};
 
@@ -48,7 +48,11 @@ impl Tree {
                     }
                     for block in state.durable.iter().flatten().flatten() {
                         if let Some(id) = block.checkpoint.root { pending.push(Task::Node(id)); }
-                        if let Some((id, len)) = block.metadata { pending.push(Task::Chain { id, len, kind: METADATA }); }
+                        if let Some((id, len)) = block.metadata {
+                            pending.push(Task::Chain { id, len, kind: METADATA });
+                            let manifest=Metadata::decode(&self.store.read_metadata(id,len)?)?;
+                            pending.extend(manifest.segments.into_iter().map(|s|Task::Chain{id:s.head,len:s.len,kind:METADATA}));
+                        }
                     }
                     Collection { frontier: PageId(self.store.next.load(Ordering::Acquire)), pending,
                         marked: BTreeSet::new(), sweep: None, cursor: PageId(2) }

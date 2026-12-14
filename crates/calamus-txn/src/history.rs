@@ -210,12 +210,19 @@ mod persistent {
         Ok(Some(take(input,n as usize)?.to_vec()))
     }
 
+    type FeedSegments=(Vec<u8>,Vec<(u64,Vec<u8>)>);
     impl History {
+        #[cfg(test)]
         pub(crate) fn encode_feed(&self) -> Result<Vec<u8>, TreeError> {
+            let (mut out,parts)=self.encode_feed_segments()?;for (_,part) in parts{out.extend(part);}Ok(out)
+        }
+        pub(crate) fn encode_feed_segments(&self)->Result<FeedSegments,TreeError>{
             let mut out = b"CF01".to_vec();
             out.extend_from_slice(&self.feed_floor.0.to_le_bytes());
             out.extend_from_slice(&(self.feed.len() as u32).to_le_bytes());
+            let prefix=out;let mut parts=Vec::new();
             for (batch, _) in &self.feed {
+                let mut out=Vec::new();
                 out.extend_from_slice(&batch.generation.0.to_le_bytes());
                 out.extend_from_slice(&u32::try_from(batch.changes.len()).map_err(|_| TreeError::EntryTooLarge)?.to_le_bytes());
                 for change in &batch.changes {
@@ -223,8 +230,9 @@ mod persistent {
                     put_bytes(&mut out, change.before.as_deref())?;
                     put_bytes(&mut out, change.after.as_deref())?;
                 }
+                parts.push((batch.generation.0,out));
             }
-            Ok(out)
+            Ok((prefix,parts))
         }
 
         pub(crate) fn restore_feed(current: Generation, mut input: &[u8]) -> Result<Self, TreeError> {

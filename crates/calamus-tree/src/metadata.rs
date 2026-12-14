@@ -5,25 +5,32 @@ use calamus_format::Header;
 use std::{collections::BTreeSet, sync::atomic::Ordering};
 
 pub(crate) const METADATA: u16 = 24;
+#[derive(Clone,Copy)]
+pub(crate) struct Segment{pub generation:u64,pub head:PageId,pub len:usize}
 pub(crate) struct Metadata {
     pub extents: Vec<Extent>,
     pub feed: Vec<u8>,
+    pub segments: Vec<Segment>,
 }
 
 impl Metadata {
     pub fn encode(self) -> Result<Vec<u8>, TreeError> {
-        let mut out = b"MD01".to_vec();
+        let mut out = if self.segments.is_empty(){b"MD01".to_vec()}else{b"MD02".to_vec()};
         out.extend_from_slice(&u32::try_from(self.extents.len()).map_err(|_| TreeError::EntryTooLarge)?.to_le_bytes());
         for e in self.extents {
             out.extend_from_slice(&e.start.0.to_le_bytes());
             out.extend_from_slice(&e.len.to_le_bytes());
+        }
+        if !self.segments.is_empty(){
+            out.extend_from_slice(&(self.segments.len() as u32).to_le_bytes());
+            for s in self.segments{out.extend_from_slice(&s.generation.to_le_bytes());out.extend_from_slice(&s.head.0.to_le_bytes());out.extend_from_slice(&(s.len as u64).to_le_bytes());}
         }
         out.extend_from_slice(&self.feed);
         if out.len() > crate::node::MAX_VALUE { return Err(TreeError::EntryTooLarge); }
         Ok(out)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, TreeError> {
-        if bytes.len() < 8 || &bytes[..4] != b"MD01" { return Err(TreeError::Corrupt("metadata header")); }
+        if bytes.len() < 8 || !matches!(&bytes[..4],b"MD01"|b"MD02") { return Err(TreeError::Corrupt("metadata header")); }
         let count = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
         if count > 65536 || count > (bytes.len()-8)/16 { return Err(TreeError::Corrupt("metadata extent count")); }
         let mut extents = Vec::with_capacity(count);
@@ -34,7 +41,23 @@ impl Metadata {
             end = extent.end().ok_or(TreeError::Corrupt("metadata extent overflow"))?;
             extents.push(extent);
         }
-        Ok(Self { extents, feed: bytes[8+16*count..].to_vec() })
+        let mut tail=&bytes[8+16*count..];let mut segments=Vec::new();
+        if &bytes[..4]==b"MD02"{
+            if tail.len()<4{return Err(TreeError::Corrupt("segment count"))}
+            let count=u32::from_le_bytes(tail[..4].try_into().unwrap()) as usize;tail=&tail[4..];
+            if count==0||count>256||count>tail.len()/24{return Err(TreeError::Corrupt("segment count"))}
+            let mut previous=None;let mut total=0usize;
+            for entry in tail[..count*24].chunks_exact(24){
+                let generation=u64::from_le_bytes(entry[..8].try_into().unwrap());
+                let head=PageId(u64::from_le_bytes(entry[8..16].try_into().unwrap()));
+                let len=usize::try_from(u64::from_le_bytes(entry[16..24].try_into().unwrap())).map_err(|_|TreeError::Corrupt("segment length"))?;
+                total=total.checked_add(len).ok_or(TreeError::Corrupt("segment length"))?;
+                if head.0<2||len==0||total>crate::node::MAX_VALUE||previous.is_some_and(|p|generation<=p){return Err(TreeError::Corrupt("segment descriptor"))}
+                previous=Some(generation);segments.push(Segment{generation,head,len});
+            }
+            tail=&tail[count*24..];
+        }
+        Ok(Self { extents, feed:tail.to_vec(),segments })
     }
 }
 impl Store {
@@ -75,8 +98,15 @@ impl Store {
         self.walk_metadata(head, len, |_, chunk| { bytes.extend_from_slice(chunk); Ok(()) })?;
         Ok(bytes)
     }
+    pub(crate) fn read_feed(&self,metadata:Metadata)->Result<Vec<u8>,TreeError>{
+        let mut out=metadata.feed;
+        for s in metadata.segments{out.extend(self.read_metadata(s.head,s.len)?);}
+        Ok(out)
+    }
     pub(crate) fn mark_metadata(&self, block: Superblock, marked: &mut BTreeSet<PageId>) -> Result<(), TreeError> {
         if let Some((head, len)) = block.metadata {
+            let manifest=Metadata::decode(&self.read_metadata(head,len)?)?;
+            for (head,len) in std::iter::once((head,len)).chain(manifest.segments.iter().map(|s|(s.head,s.len))){
             self.walk_metadata(head, len, |header, _| {
                 if header.id >= block.checkpoint.next_page || header.generation >= block.checkpoint.next_epoch {
                     return Err(TreeError::Corrupt("metadata allocation bounds"));
@@ -84,6 +114,7 @@ impl Store {
                 marked.insert(header.id);
                 Ok(())
             })?;
+            }
         }
         Ok(())
     }
