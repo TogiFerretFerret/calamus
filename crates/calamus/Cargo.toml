@@ -3,6 +3,7 @@ name = "calamus"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
@@ -13,3 +14,7 @@ calamus-types.workspace = true
 calamus-key.workspace = true
 calamus-format.workspace = true
 calamus-io.workspace = true
+calamus-alloc.workspace = true
+calamus-pager.workspace = true
+calamus-mvcc.workspace = true
+calamus-graph.workspace = true

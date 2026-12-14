@@ -1,0 +1,16 @@
+[package]
+name = "calamus-reactive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+calamus-types.workspace = true
+calamus-exec.workspace = true
+calamus-txn.workspace = true
+calamus-graph.workspace = true

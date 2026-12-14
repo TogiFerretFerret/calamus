@@ -1,0 +1,15 @@
+[package]
+name = "calamus-exec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+calamus-plan.workspace = true
+calamus-txn.workspace = true
+calamus-tree.workspace = true

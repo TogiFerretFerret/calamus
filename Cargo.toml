@@ -3,22 +3,56 @@ resolver = "3"
 members = [
     "crates/calamus",
     "crates/calamus-types",
-    "crates/calamus-key",
     "crates/calamus-format",
     "crates/calamus-io",
+    "crates/calamus-pager",
+    "crates/calamus-alloc",
+    "crates/calamus-tree",
+    "crates/calamus-key",
+    "crates/calamus-mvcc",
+    "crates/calamus-graph",
+    "crates/calamus-txn",
+    "crates/calamus-catalog",
+    "crates/calamus-schema",
+    "crates/calamus-codec",
+    "crates/calamus-expr",
+    "crates/calamus-plan",
+    "crates/calamus-exec",
+    "crates/calamus-reactive",
+    "crates/calamus-derive",
+    "crates/calamus-proto",
+    "crates/calamus-cli",
 ]
 
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.85"
+license = "MIT"
 publish = false
 
 [workspace.dependencies]
+calamus = { path = "crates/calamus" }
 calamus-types = { path = "crates/calamus-types" }
-calamus-key = { path = "crates/calamus-key" }
 calamus-format = { path = "crates/calamus-format" }
 calamus-io = { path = "crates/calamus-io" }
+calamus-pager = { path = "crates/calamus-pager" }
+calamus-alloc = { path = "crates/calamus-alloc" }
+calamus-tree = { path = "crates/calamus-tree" }
+calamus-key = { path = "crates/calamus-key" }
+calamus-mvcc = { path = "crates/calamus-mvcc" }
+calamus-graph = { path = "crates/calamus-graph" }
+calamus-txn = { path = "crates/calamus-txn" }
+calamus-catalog = { path = "crates/calamus-catalog" }
+calamus-schema = { path = "crates/calamus-schema" }
+calamus-codec = { path = "crates/calamus-codec" }
+calamus-expr = { path = "crates/calamus-expr" }
+calamus-plan = { path = "crates/calamus-plan" }
+calamus-exec = { path = "crates/calamus-exec" }
+calamus-reactive = { path = "crates/calamus-reactive" }
+calamus-derive = { path = "crates/calamus-derive" }
+calamus-proto = { path = "crates/calamus-proto" }
+calamus-cli = { path = "crates/calamus-cli" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

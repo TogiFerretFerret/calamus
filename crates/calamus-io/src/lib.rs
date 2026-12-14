@@ -1,9 +1,13 @@
-//! Positional page-device contract and volatile reference implementation.
+//! Positional page-device contract and reference implementations.
+
+mod file;
+pub use file::FileDevice;
 
 use calamus_types::PageId;
 use std::{collections::BTreeMap, io, sync::RwLock};
 
-/// Complete-page I/O. Missing pages return UnexpectedEof.
+/// Complete-page I/O. Reads beyond the device end return UnexpectedEof.
+/// Sparse file holes may return zero bytes; allocation validity is external.
 /// A failed write or flush may have partially succeeded on durable devices.
 /// Concurrent access does not imply transaction isolation.
 pub trait PageDevice: Send + Sync {

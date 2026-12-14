@@ -1,6 +1,10 @@
 //! Calamus experimental storage primitives. No database API yet.
 
+pub use calamus_alloc as alloc;
 pub use calamus_format as format;
+pub use calamus_graph as graph;
+pub use calamus_mvcc as mvcc;
+pub use calamus_pager as pager;
 pub use calamus_io as io;
 pub use calamus_key as key;
 pub use calamus_types::{Generation, PageId};
