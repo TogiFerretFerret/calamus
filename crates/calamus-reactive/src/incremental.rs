@@ -29,11 +29,13 @@ pub struct IncrementalView{
     max_rows:usize,
     max_bytes:usize,
     stats:ViewStats,
+    input_bytes:usize,
+    output_bytes:usize,
 }
 impl IncrementalView{
     pub fn new(spec:ViewSpec,max_rows:usize,max_bytes:usize)->Result<Self,RelError>{
         if max_rows==0||max_bytes==0{return Err(RelError::Budget)}
-        let mut this=Self{spec,inputs:Default::default(),buckets:Default::default(),output:Default::default(),ordered:Default::default(),max_rows,max_bytes,stats:ViewStats::default()};
+        let mut this=Self{spec,inputs:Default::default(),buckets:Default::default(),output:Default::default(),ordered:Default::default(),max_rows,max_bytes,stats:ViewStats::default(),input_bytes:0,output_bytes:0};
         if matches!(&this.spec,ViewSpec::Aggregate{group,..} if group.is_empty()){this.refresh_bucket(&Vec::new())?;}
         this.check_budget()?;
         Ok(this)
@@ -66,7 +68,7 @@ impl IncrementalView{
         }
         Ok(())
     }
-    fn refresh_bucket(&mut self,key:&Row)->Result<(),RelError>{
+    fn compute_bucket(&self,key:&Row)->Result<Relation,RelError>{
         let mut rows=Vec::new();
         match &self.spec{
             ViewSpec::Join{..}=>{
@@ -81,6 +83,10 @@ impl IncrementalView{
             }
             ViewSpec::TopK{..}=>{}
         }
+        Ok(rows)
+    }
+    fn refresh_bucket(&mut self,key:&Row)->Result<(),RelError>{
+        let rows=self.compute_bucket(key)?;
         if rows.is_empty(){self.output.remove(key);}else{self.output.insert(key.clone(),rows);}
         Ok(())
     }
@@ -89,15 +95,58 @@ impl IncrementalView{
         let output_rows=match &self.spec{ViewSpec::TopK{k,..}=>input_rows.min(*k),_=>self.output.values().map(Vec::len).sum()};
         if input_rows>self.max_rows||output_rows>self.max_rows{return Err(RelError::Budget)}
         let bytes=self.inputs.iter().flat_map(|m|m.iter()).fold(0usize,|n,(id,r)|n.saturating_add(id.len()).saturating_add(row_bytes(r).saturating_mul(2)));
-        let bytes=self.output.values().flatten().fold(bytes,|n,r|n.saturating_add(row_bytes(r)));
-        if bytes>self.max_bytes{return Err(RelError::Budget)}
+        self.input_bytes=bytes;
+        self.output_bytes=self.output.values().flatten().fold(0usize,|n,r|n.saturating_add(row_bytes(r)));
+        if self.input_bytes.saturating_add(self.output_bytes)>self.max_bytes{return Err(RelError::Budget)}
         self.stats.input_rows=input_rows;self.stats.output_rows=output_rows;Ok(())
     }
     pub fn apply(&mut self,changes:impl IntoIterator<Item=InputChange>)->Result<(),RelError>{
-        let mut staged=self.clone();let mut touched=BTreeSet::new();
-        for change in changes{staged.change(change,&mut touched)?;}
-        for key in &touched{staged.refresh_bucket(key)?;}
-        staged.stats.touched_buckets=touched.len();staged.check_budget()?;*self=staged;Ok(())
+        // Coalesce repeated mutations and validate all keys before touching
+        // the indexes. The undo journal contains only changed input rows.
+        let mut final_rows=BTreeMap::new();
+        for c in changes{
+            if c.source>1||(c.source==1&&!matches!(self.spec,ViewSpec::Join{..})){return Err(RelError::InvalidColumn)}
+            if let Some(row)=&c.after{self.key(c.source,row)?;}
+            final_rows.insert((c.source,c.id),c.after);
+        }
+        let mut undo=Vec::with_capacity(final_rows.len());let mut touched=BTreeSet::new();
+        let mut input_bytes=self.input_bytes;
+        for ((source,id),after) in final_rows{
+            let before=self.inputs[source].get(&id).cloned();
+            if before==after{continue}
+            if let Some(row)=&before{input_bytes=input_bytes.saturating_sub(input_cost(&id,row));}
+            if let Some(row)=&after{input_bytes=input_bytes.saturating_add(input_cost(&id,row));}
+            undo.push(InputChange{source,id:id.clone(),after:before});
+            self.change(InputChange{source,id,after},&mut touched).expect("validated input keys");
+        }
+        // Output stays untouched until every affected bucket has been
+        // computed and the projected resource totals have been checked.
+        let result=(||{
+            let input_rows=self.inputs.iter().map(BTreeMap::len).sum::<usize>();
+            if input_rows>self.max_rows||input_bytes>self.max_bytes{return Err(RelError::Budget)}
+            let mut output_rows=self.stats.output_rows;let mut output_bytes=self.output_bytes;
+            let mut replacements=Vec::with_capacity(touched.len());
+            for key in &touched{
+                if let Some(old)=self.output.get(key){output_rows-=old.len();output_bytes=output_bytes.saturating_sub(relation_bytes(old));}
+                let rows=self.compute_bucket(key)?;
+                output_rows=output_rows.saturating_add(rows.len());output_bytes=output_bytes.saturating_add(relation_bytes(&rows));
+                replacements.push((key.clone(),rows));
+            }
+            if let ViewSpec::TopK{k,..}=&self.spec{output_rows=input_rows.min(*k);}
+            if output_rows>self.max_rows||input_bytes.saturating_add(output_bytes)>self.max_bytes{return Err(RelError::Budget)}
+            Ok((replacements,input_rows,output_rows,output_bytes))
+        })();
+        match result{
+            Ok((replacements,input_rows,output_rows,output_bytes))=>{
+                for (key,rows) in replacements{if rows.is_empty(){self.output.remove(&key);}else{self.output.insert(key,rows);}}
+                self.input_bytes=input_bytes;self.output_bytes=output_bytes;
+                self.stats=ViewStats{input_rows,output_rows,touched_buckets:touched.len()};Ok(())
+            }
+            Err(error)=>{
+                for change in undo.into_iter().rev(){self.change(change,&mut BTreeSet::new()).expect("valid undo");}
+                Err(error)
+            }
+        }
     }
     pub fn rows(&self)->Relation{
         if let ViewSpec::TopK{descending,k,..}=&self.spec{
@@ -106,6 +155,8 @@ impl IncrementalView{
         }else{self.output.values().flatten().cloned().collect()}
     }
 }
+fn input_cost(id:&Id,row:&Row)->usize{id.len().saturating_add(row_bytes(row).saturating_mul(2))}
+fn relation_bytes(rows:&Relation)->usize{rows.iter().fold(0usize,|n,r|n.saturating_add(row_bytes(r)))}
 fn row_bytes(row:&Row)->usize{row.iter().fold(std::mem::size_of::<Row>(),|n,v|n.saturating_add(v.memory_bytes()))}
 #[cfg(test)]
 mod tests{
@@ -125,5 +176,20 @@ mod tests{
         let mut k=IncrementalView::new(ViewSpec::TopK{columns:vec![0],descending:true,k:2},100,100000).unwrap();
         k.apply([change(0,1,&[1]),change(0,2,&[2]),change(0,3,&[3])]).unwrap();assert_eq!(k.rows(),vec![vec![Scalar::I64(3)],vec![Scalar::I64(2)]]);
         k.apply([InputChange{source:0,id:vec![3],after:None}]).unwrap();assert_eq!(k.rows(),vec![vec![Scalar::I64(2)],vec![Scalar::I64(1)]]);
+    }
+}
+
+#[cfg(test)]
+mod rollback_tests{
+    use super::*;
+    fn row(id:u8,value:i64)->InputChange{InputChange{source:0,id:vec![id],after:Some(vec![Scalar::I64(value)])}}
+    #[test]
+    fn budget_and_overflow_roll_back_only_touched_inputs(){
+        let mut view=IncrementalView::new(ViewSpec::Aggregate{group:vec![],ops:vec![Aggregate::SumI64(0)]},3,10000).unwrap();
+        view.apply([row(1,i64::MAX)]).unwrap();let old=view.rows();let stats=view.stats();
+        assert_eq!(view.apply([row(2,1)]),Err(RelError::Overflow));assert_eq!(view.rows(),old);assert_eq!(view.stats(),stats);
+        view.apply([row(1,1),row(2,2)]).unwrap();assert_eq!(view.rows(),vec![vec![Scalar::I64(3)]]);
+        assert_eq!(view.apply([row(3,3),row(4,4)]),Err(RelError::Budget));assert_eq!(view.rows(),vec![vec![Scalar::I64(3)]]);
+        view.apply([row(3,3)]).unwrap();assert_eq!(view.rows(),vec![vec![Scalar::I64(6)]]);
     }
 }

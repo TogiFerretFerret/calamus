@@ -47,7 +47,7 @@ impl Metadata {
             let count=u32::from_le_bytes(tail[..4].try_into().unwrap()) as usize;tail=&tail[4..];
             if count==0||count>256||count>tail.len()/24{return Err(TreeError::Corrupt("segment count"))}
             let mut previous=None;let mut total=0usize;
-            for entry in tail[..count*24].chunks_exact(24){
+            for entry in tail[..count*24].as_chunks::<24>().0{
                 let generation=u64::from_le_bytes(entry[..8].try_into().unwrap());
                 let head=PageId(u64::from_le_bytes(entry[8..16].try_into().unwrap()));
                 let len=usize::try_from(u64::from_le_bytes(entry[16..24].try_into().unwrap())).map_err(|_|TreeError::Corrupt("segment length"))?;

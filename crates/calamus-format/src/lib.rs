@@ -36,12 +36,12 @@ const fn tables()->[[u32;256];8]{
 }
 const CRC:[[u32;256];8]=tables();
 fn extend(mut crc:u32,bytes:&[u8])->u32{
-    let mut chunks=bytes.chunks_exact(8);
-    for b in &mut chunks{
+    let (chunks,remainder)=bytes.as_chunks::<8>();
+    for b in chunks{
         let a=u32::from_le_bytes(b[..4].try_into().unwrap())^crc;
         crc=CRC[7][(a&255) as usize]^CRC[6][((a>>8)&255) as usize]^CRC[5][((a>>16)&255) as usize]^CRC[4][(a>>24) as usize]^CRC[3][b[4] as usize]^CRC[2][b[5] as usize]^CRC[1][b[6] as usize]^CRC[0][b[7] as usize];
     }
-    for &b in chunks.remainder(){crc=(crc>>8)^CRC[0][((crc^u32::from(b))&255) as usize];}crc
+    for &b in remainder{crc=(crc>>8)^CRC[0][((crc^u32::from(b))&255) as usize];}crc
 }
 fn checksum(page:&[u8])->u32{
     let start=page.len().min(28);let end=page.len().min(32);
