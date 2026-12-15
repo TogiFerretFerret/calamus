@@ -1,0 +1,23 @@
+name: Extended hardening
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 0'
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo +nightly fuzz run formats -- -max_total_time=600 -max_len=65536
+      - run: cargo +nightly fuzz run tree_pages -- -max_total_time=600 -max_len=224
+  isolation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p calamus-txn --test isolation_oracle
+      - run: cargo test -p calamus-tree --test process_crash
