@@ -62,3 +62,6 @@ pub use view_subscription::{ViewSource,ViewSubscription,ViewError};
 mod covering;
 mod statistics;
 pub use statistics::{CollectionStatistics,FieldStatistics};
+
+mod projection_delta;
+pub use projection_delta::{ProjectionEvent,ProjectionCursor,ProjectionError};

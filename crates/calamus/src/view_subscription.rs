@@ -26,7 +26,7 @@ impl ViewSource{
 pub struct ViewSubscription{db:Database,sources:Vec<ViewSource>,watch:CommitWatch,spec:ViewSpec,view:IncrementalView,max_rows:usize,max_bytes:usize,generation:Generation,delivered:Generation,initial:bool}
 impl ViewSubscription{
     pub fn subscribe(db:Database,sources:Vec<ViewSource>,spec:ViewSpec,max_rows:usize,max_bytes:usize)->Result<Self,ViewError>{
-        if sources.len()!=if matches!(spec,ViewSpec::Join{..}){2}else{1}{return Err(ViewError::Schema)}
+        if sources.len()!=spec.sources(){return Err(ViewError::Schema)}
         let deps=sources.iter().flat_map(|s|[WatchKey::Prefix(s.prefix.clone()),WatchKey::Point(s.catalog.clone())]).collect();
         let(snapshot,watch)=db.watch(deps)?;
         let view=Self::build(&snapshot,&sources,spec.clone(),max_rows,max_bytes)?;

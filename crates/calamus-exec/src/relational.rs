@@ -43,7 +43,7 @@ pub fn aggregate(rows:&Relation,group:&[usize],ops:&[Aggregate],budget:usize)->R
     for (mut key,rows) in groups{
         for op in ops{let value=match *op{
             Aggregate::Count=>Scalar::U64(rows.len() as u64),
-            Aggregate::SumI64(i)=>{let mut total=0i64;for row in &rows{match row.get(i){Some(Scalar::I64(v))=>total=total.checked_add(*v).ok_or(RelError::Overflow)?,Some(Scalar::Null)=>{},_=>return Err(RelError::InvalidColumn)}}Scalar::I64(total)},
+            Aggregate::SumI64(i)=>{let mut total=0i128;for row in &rows{match row.get(i){Some(Scalar::I64(v))=>total=total.checked_add(i128::from(*v)).ok_or(RelError::Overflow)?,Some(Scalar::Null)=>{},_=>return Err(RelError::InvalidColumn)}}Scalar::I64(i64::try_from(total).map_err(|_|RelError::Overflow)?)},
             Aggregate::Min(i)|Aggregate::Max(i)=>{let mut values=rows.iter().map(|row|row.get(i).cloned().ok_or(RelError::InvalidColumn)).collect::<Result<Vec<_>,_>>()?;if matches!(op,Aggregate::Min(_)){values.sort();}else{values.sort_by(|a,b|b.cmp(a));}values.into_iter().next().unwrap_or(Scalar::Null)}
         };key.push(value);}push(&mut out,key,budget)?;
     }Ok(out)

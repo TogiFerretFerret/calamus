@@ -60,6 +60,7 @@ pub enum TxnError {
     RowBudgetExceeded,
     ByteBudgetExceeded,
     ReservedNamespace,
+    SubscriptionLimit,
     GroupPublication { uncertain: bool, detail: String },
     SerializationCycle { transaction: u64 },
     Tree(TreeError),

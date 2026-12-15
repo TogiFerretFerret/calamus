@@ -2,7 +2,7 @@
 //! Only affected join buckets and aggregate groups are recomputed. Top-k
 //! uses an ordered key set. Batch application is atomic on error.
 use calamus_schema::Scalar;
-use calamus_exec::{Aggregate,RelError,Relation,aggregate};
+use calamus_exec::{Aggregate,RelError,Relation};
 use std::collections::{BTreeMap,BTreeSet};
 type Id=Vec<u8>;
 type Row=Vec<Scalar>;
@@ -12,6 +12,7 @@ type Buckets=BTreeMap<Row,Bucket>;
 #[derive(Clone,Debug)]
 pub enum ViewSpec{
     Join{left_column:usize,right_column:usize},
+    MultiJoin{columns:Vec<usize>},
     Aggregate{group:Vec<usize>,ops:Vec<Aggregate>},
     TopK{columns:Vec<usize>,descending:bool,k:usize},
 }
@@ -22,8 +23,9 @@ pub struct ViewStats{pub input_rows:usize,pub output_rows:usize,pub touched_buck
 #[derive(Clone)]
 pub struct IncrementalView{
     spec:ViewSpec,
-    inputs:[BTreeMap<Id,Row>;2],
-    buckets:[Buckets;2],
+    inputs:Vec<BTreeMap<Id,Row>>,
+    buckets:Vec<Buckets>,
+    aggregates:BTreeMap<Row,GroupState>,
     output:BTreeMap<Row,Relation>,
     ordered:BTreeSet<(Row,Id)>,
     max_rows:usize,
@@ -35,7 +37,8 @@ pub struct IncrementalView{
 impl IncrementalView{
     pub fn new(spec:ViewSpec,max_rows:usize,max_bytes:usize)->Result<Self,RelError>{
         if max_rows==0||max_bytes==0{return Err(RelError::Budget)}
-        let mut this=Self{spec,inputs:Default::default(),buckets:Default::default(),output:Default::default(),ordered:Default::default(),max_rows,max_bytes,stats:ViewStats::default(),input_bytes:0,output_bytes:0};
+        let sources=spec.sources();if sources==0||sources>12{return Err(RelError::InvalidColumn)}
+        let mut this=Self{spec,inputs:vec![BTreeMap::new();sources],buckets:vec![BTreeMap::new();sources],aggregates:BTreeMap::new(),output:Default::default(),ordered:Default::default(),max_rows,max_bytes,stats:ViewStats::default(),input_bytes:0,output_bytes:0};
         if matches!(&this.spec,ViewSpec::Aggregate{group,..} if group.is_empty()){this.refresh_bucket(&Vec::new())?;}
         this.check_budget()?;
         Ok(this)
@@ -44,17 +47,20 @@ impl IncrementalView{
     fn key(&self,source:usize,row:&Row)->Result<Row,RelError>{
         let columns=match &self.spec{
             ViewSpec::Join{left_column,right_column}=>return row.get(if source==0{*left_column}else{*right_column}).cloned().map(|v|vec![v]).ok_or(RelError::InvalidColumn),
+            ViewSpec::MultiJoin{columns}=>return row.get(columns[source]).cloned().map(|v|vec![v]).ok_or(RelError::InvalidColumn),
             ViewSpec::Aggregate{group,..}=>group,
             ViewSpec::TopK{columns,..}=>columns,
         };
         columns.iter().map(|&i|row.get(i).cloned().ok_or(RelError::InvalidColumn)).collect()
     }
     fn change(&mut self,c:InputChange,touched:&mut BTreeSet<Row>)->Result<(),RelError>{
-        if c.source>1||(c.source==1&&!matches!(self.spec,ViewSpec::Join{..})){return Err(RelError::InvalidColumn)}
+        if c.source>=self.inputs.len(){return Err(RelError::InvalidColumn)}
         if let Some(old)=self.inputs[c.source].remove(&c.id){
             let key=self.key(c.source,&old)?;
             if matches!(self.spec,ViewSpec::TopK{..}){self.ordered.remove(&(key,c.id.clone()));}
-            else{
+            else if let ViewSpec::Aggregate{ops,..}=&self.spec{
+                let group=self.aggregates.get_mut(&key).expect("aggregate group");group.update(ops,&old,false);if group.count==0{self.aggregates.remove(&key);}touched.insert(key);
+            }else{
                 let bucket=self.buckets[c.source].get_mut(&key).expect("indexed input");bucket.remove(&c.id);
                 if bucket.is_empty(){self.buckets[c.source].remove(&key);}
                 touched.insert(key);
@@ -63,6 +69,7 @@ impl IncrementalView{
         if let Some(row)=c.after{
             let key=self.key(c.source,&row)?;
             if matches!(self.spec,ViewSpec::TopK{..}){self.ordered.insert((key,c.id.clone()));}
+            else if let ViewSpec::Aggregate{ops,..}=&self.spec{self.aggregates.entry(key.clone()).or_insert_with(||GroupState::new(ops)).update(ops,&row,true);touched.insert(key);}
             else{self.buckets[c.source].entry(key.clone()).or_default().insert(c.id.clone(),row.clone());touched.insert(key);}
             self.inputs[c.source].insert(c.id,row);
         }
@@ -71,15 +78,18 @@ impl IncrementalView{
     fn compute_bucket(&self,key:&Row)->Result<Relation,RelError>{
         let mut rows=Vec::new();
         match &self.spec{
-            ViewSpec::Join{..}=>{
-                if let (Some(a),Some(b))=(self.buckets[0].get(key),self.buckets[1].get(key)){
-                    if a.len().saturating_mul(b.len())>self.max_rows{return Err(RelError::Budget)}
-                    for left in a.values(){for right in b.values(){let mut row=left.clone();row.extend(right.iter().cloned());rows.push(row);}}
+            ViewSpec::Join{..}|ViewSpec::MultiJoin{..}=>{
+                let buckets:Option<Vec<_>>=self.buckets.iter().map(|b|b.get(key)).collect();
+                if let Some(buckets)=buckets{
+                    let count=buckets.iter().fold(1usize,|n,b|n.saturating_mul(b.len()));
+                    if count>self.max_rows{return Err(RelError::Budget)}
+                    rows.push(Vec::new());
+                    for b in buckets{let mut next=Vec::new();for prefix in rows{for suffix in b.values(){let mut row=prefix.clone();row.extend(suffix.iter().cloned());next.push(row);}}rows=next;}
                 }
             }
             ViewSpec::Aggregate{group,ops}=>{
-                let input:Relation=self.buckets[0].get(key).map(|b|b.values().cloned().collect()).unwrap_or_default();
-                if group.is_empty()||!input.is_empty(){rows=aggregate(&input,group,ops,self.max_rows)?;}
+                if let Some(state)=self.aggregates.get(key){let mut row=key.clone();row.extend(state.values(ops)?);rows.push(row);}
+                else if group.is_empty(){rows.push(GroupState::new(ops).values(ops)?);}
             }
             ViewSpec::TopK{..}=>{}
         }
@@ -105,8 +115,8 @@ impl IncrementalView{
         // the indexes. The undo journal contains only changed input rows.
         let mut final_rows=BTreeMap::new();
         for c in changes{
-            if c.source>1||(c.source==1&&!matches!(self.spec,ViewSpec::Join{..})){return Err(RelError::InvalidColumn)}
-            if let Some(row)=&c.after{self.key(c.source,row)?;}
+            if c.source>=self.inputs.len(){return Err(RelError::InvalidColumn)}
+            if let Some(row)=&c.after{self.key(c.source,row)?;if let ViewSpec::Aggregate{ops,..}=&self.spec{GroupState::validate(ops,row)?;}}
             final_rows.insert((c.source,c.id),c.after);
         }
         let mut undo=Vec::with_capacity(final_rows.len());let mut touched=BTreeSet::new();
@@ -191,5 +201,38 @@ mod rollback_tests{
         view.apply([row(1,1),row(2,2)]).unwrap();assert_eq!(view.rows(),vec![vec![Scalar::I64(3)]]);
         assert_eq!(view.apply([row(3,3),row(4,4)]),Err(RelError::Budget));assert_eq!(view.rows(),vec![vec![Scalar::I64(3)]]);
         view.apply([row(3,3)]).unwrap();assert_eq!(view.rows(),vec![vec![Scalar::I64(6)]]);
+    }
+}
+
+impl ViewSpec{pub fn sources(&self)->usize{match self{Self::Join{..}=>2,Self::MultiJoin{columns}=>if columns.len()>=2{columns.len()}else{0},_=>1}}}
+#[derive(Clone)]
+struct GroupState{count:u64,sums:Vec<i128>,values:Vec<BTreeMap<Scalar,u64>>}
+impl GroupState{
+    fn new(ops:&[Aggregate])->Self{Self{count:0,sums:vec![0;ops.len()],values:vec![BTreeMap::new();ops.len()]}}
+    fn validate(ops:&[Aggregate],row:&Row)->Result<(),RelError>{
+        for op in ops{match *op{Aggregate::Count=>{},Aggregate::SumI64(i)=>if !matches!(row.get(i),Some(Scalar::I64(_)|Scalar::Null)){return Err(RelError::InvalidColumn)},Aggregate::Min(i)|Aggregate::Max(i)=>if row.get(i).is_none(){return Err(RelError::InvalidColumn)}}}Ok(())
+    }
+    fn update(&mut self,ops:&[Aggregate],row:&Row,add:bool){
+        if add{self.count+=1}else{self.count-=1}
+        for (n,op) in ops.iter().enumerate(){match *op{
+            Aggregate::Count=>{},
+            Aggregate::SumI64(i)=>if let Scalar::I64(v)=row[i]{if add{self.sums[n]+=i128::from(v)}else{self.sums[n]-=i128::from(v)}},
+            Aggregate::Min(i)|Aggregate::Max(i)=>if add{*self.values[n].entry(row[i].clone()).or_default()+=1;}else{let count=self.values[n].get_mut(&row[i]).expect("retained value");*count-=1;if *count==0{self.values[n].remove(&row[i]);}},
+        }}
+    }
+    fn values(&self,ops:&[Aggregate])->Result<Row,RelError>{
+        ops.iter().enumerate().map(|(n,op)|Ok(match op{Aggregate::Count=>Scalar::U64(self.count),Aggregate::SumI64(_)=>Scalar::I64(i64::try_from(self.sums[n]).map_err(|_|RelError::Overflow)?),Aggregate::Min(_)=>self.values[n].first_key_value().map_or(Scalar::Null,|(v,_)|v.clone()),Aggregate::Max(_)=>self.values[n].last_key_value().map_or(Scalar::Null,|(v,_)|v.clone())})).collect()
+    }
+}
+#[cfg(test)]
+mod multi_tests{
+    use super::*;
+    #[test]fn three_way_join_and_incremental_min(){
+        let mut v=IncrementalView::new(ViewSpec::MultiJoin{columns:vec![0,0,0]},100,100000).unwrap();
+        for source in 0..3{v.apply([InputChange{source,id:vec![1],after:Some(vec![Scalar::I64(1),Scalar::U64(source as u64)])}]).unwrap();}
+        assert_eq!(v.rows().len(),1);v.apply([InputChange{source:1,id:vec![1],after:None}]).unwrap();assert!(v.rows().is_empty());
+        let mut a=IncrementalView::new(ViewSpec::Aggregate{group:vec![],ops:vec![Aggregate::Min(0),Aggregate::Max(0)]},100,100000).unwrap();
+        a.apply([InputChange{source:0,id:vec![1],after:Some(vec![Scalar::I64(1)])},InputChange{source:0,id:vec![2],after:Some(vec![Scalar::I64(2)])}]).unwrap();
+        a.apply([InputChange{source:0,id:vec![1],after:None}]).unwrap();assert_eq!(a.rows(),vec![vec![Scalar::I64(2),Scalar::I64(2)]]);
     }
 }
