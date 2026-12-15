@@ -32,13 +32,24 @@ fn sqlite(path:&Path,n:usize,reads:usize,writes:usize){
     measure("sqlite range 50",reads/10,|i|{let mut q=db.prepare_cached("SELECT k,v FROM records WHERE k>=?1 ORDER BY k LIMIT 50").unwrap();let rows=q.query_map([key(i%n).as_slice()],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,Vec<u8>>(1)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap();black_box(rows);});
     measure("sqlite durable write",writes,|i|{let t=db.transaction().unwrap();t.execute("UPDATE records SET v=?1 WHERE k=?2",rusqlite::params![&[8u8;96][..],key(i%n).as_slice()]).unwrap();t.commit().unwrap();});
 }
+fn heed(path:&Path,n:usize,reads:usize,writes:usize){
+    std::fs::create_dir(path).unwrap();
+    // SAFETY: this benchmark owns a new private directory and never opens
+    // the same environment elsewhere or changes its mapped files.
+    let env=unsafe{heed::EnvOpenOptions::new().map_size(256*1024*1024).max_dbs(1).open(path)}.unwrap();
+    let mut w=env.write_txn().unwrap();let db:heed::Database<heed::types::Bytes,heed::types::Bytes>=env.create_database(&mut w,Some("records")).unwrap();
+    for i in 0..n{db.put(&mut w,&key(i),&[7;96]).unwrap();}w.commit().unwrap();
+    measure("heed point",reads,|i|{let r=env.read_txn().unwrap();black_box(db.get(&r,&key(i%n)).unwrap().unwrap().to_vec());});
+    measure("heed range 50",reads/10,|i|{let r=env.read_txn().unwrap();let lower=key(i%n);let bounds=(std::ops::Bound::Included(lower.as_slice()),std::ops::Bound::Unbounded);let rows:Vec<_>=db.range(&r,&bounds).unwrap().take(50).map(|r|{let(k,v)=r.unwrap();(k.to_vec(),v.to_vec())}).collect();black_box(rows);});
+    measure("heed durable write",writes,|i|{let mut w=env.write_txn().unwrap();db.put(&mut w,&key(i%n),&[8;96]).unwrap();w.commit().unwrap();});
+}
 fn main(){
     let n=std::env::var("ROWS").ok().and_then(|s|s.parse().ok()).unwrap_or(10000usize).max(50);
     let dir=std::env::temp_dir().join(format!("calamus-compare-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir(&dir).unwrap();
     println!("rows={n} value_bytes=96 sequential point/range/commit; OS={} arch={}",std::env::consts::OS,std::env::consts::ARCH);
-    for (name,run) in [("calamus",calamus as fn(&Path,usize,usize,usize)),("redb",redb),("sqlite",sqlite)]{
-        let path=dir.join(format!("{name}.db"));run(&path,n,2000,64);println!("{name} main_file_bytes={}",std::fs::metadata(&path).unwrap().len());
+    for (name,run) in [("calamus",calamus as fn(&Path,usize,usize,usize)),("redb",redb),("sqlite",sqlite),("heed",heed)]{
+        let path=dir.join(format!("{name}.db"));run(&path,n,2000,64);let data=if name=="heed"{path.join("data.mdb")}else{path};println!("{name} main_file_bytes={}",std::fs::metadata(data).unwrap().len());
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

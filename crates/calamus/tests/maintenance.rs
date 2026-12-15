@@ -1,5 +1,6 @@
 use calamus::{Database,Generation,BlobStore,BlobRef,BlobError};
-fn temp()->std::path::PathBuf{let p=std::env::temp_dir().join(format!("calamus-maint-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));std::fs::create_dir(&p).unwrap();p}
+static NONCE:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+fn temp()->std::path::PathBuf{let p=std::env::temp_dir().join(format!("calamus-maint-{}-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),NONCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));std::fs::create_dir(&p).unwrap();p}
 #[test]
 fn backup_preserves_rows_feed_and_generation_without_overwrite(){
     let root=temp();let source=root.join("source");let destination=root.join("backup");

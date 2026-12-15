@@ -10,3 +10,5 @@ publish = false
 calamus = { path = "../../crates/calamus" }
 redb = "2.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+heed = "0.22"

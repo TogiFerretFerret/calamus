@@ -64,6 +64,29 @@ impl<T:ReflectMessage+Default> Codec<Reflected<T>> for ReflectionCodec{
     fn decode(&self,bytes:&[u8])->Result<Reflected<T>,Self::Error>{Ok(Reflected{message:DynamicMessage::decode(T::default().descriptor(),bytes)?,marker:PhantomData})}
 }
 
+/// Descriptor provider for generated messages from another crate. A local
+/// marker type can implement this without an orphan-rule violation.
+pub trait DescriptorProvider{
+    const NAME:&'static str;
+    fn descriptor()->MessageDescriptor;
+}
+pub struct DynamicRecord<P>{message:DynamicMessage,marker:PhantomData<fn()->P>}
+impl<P:DescriptorProvider> DynamicRecord<P>{
+    pub fn from_wire(bytes:&[u8])->Result<Self,prost::DecodeError>{Ok(Self{message:DynamicMessage::decode(P::descriptor(),bytes)?,marker:PhantomData})}
+    pub fn from_message<M:Message>(message:&M)->Result<Self,prost::DecodeError>{Self::from_wire(&message.encode_to_vec())}
+    pub fn dynamic(&self)->&DynamicMessage{&self.message}
+}
+impl<P:DescriptorProvider> Record for DynamicRecord<P>{
+    const NAME:&'static str=P::NAME;
+    fn fields()->Vec<Field>{let mut out=Vec::new();fields(P::descriptor(),"",false,8,&mut out);out}
+    fn field(&self,name:&str)->Option<Scalar>{extract(&self.message,name)}
+}
+impl<P:DescriptorProvider> Codec<DynamicRecord<P>> for ReflectionCodec{
+    type Error=prost::DecodeError;
+    fn encode(&self,value:&DynamicRecord<P>)->Result<Vec<u8>,Self::Error>{Ok(value.message.encode_to_vec())}
+    fn decode(&self,bytes:&[u8])->Result<DynamicRecord<P>,Self::Error>{DynamicRecord::from_wire(bytes)}
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -89,25 +112,3 @@ mod tests{
     }
 }
 
-/// Descriptor provider for generated messages from another crate. A local
-/// marker type can implement this without an orphan-rule violation.
-pub trait DescriptorProvider{
-    const NAME:&'static str;
-    fn descriptor()->MessageDescriptor;
-}
-pub struct DynamicRecord<P>{message:DynamicMessage,marker:PhantomData<fn()->P>}
-impl<P:DescriptorProvider> DynamicRecord<P>{
-    pub fn from_wire(bytes:&[u8])->Result<Self,prost::DecodeError>{Ok(Self{message:DynamicMessage::decode(P::descriptor(),bytes)?,marker:PhantomData})}
-    pub fn from_message<M:Message>(message:&M)->Result<Self,prost::DecodeError>{Self::from_wire(&message.encode_to_vec())}
-    pub fn dynamic(&self)->&DynamicMessage{&self.message}
-}
-impl<P:DescriptorProvider> Record for DynamicRecord<P>{
-    const NAME:&'static str=P::NAME;
-    fn fields()->Vec<Field>{let mut out=Vec::new();fields(P::descriptor(),"",false,8,&mut out);out}
-    fn field(&self,name:&str)->Option<Scalar>{extract(&self.message,name)}
-}
-impl<P:DescriptorProvider> Codec<DynamicRecord<P>> for ReflectionCodec{
-    type Error=prost::DecodeError;
-    fn encode(&self,value:&DynamicRecord<P>)->Result<Vec<u8>,Self::Error>{Ok(value.message.encode_to_vec())}
-    fn decode(&self,bytes:&[u8])->Result<DynamicRecord<P>,Self::Error>{DynamicRecord::from_wire(bytes)}
-}

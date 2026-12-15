@@ -68,3 +68,6 @@ pub use relational::{Relation, RelError, JoinKind, Aggregate, join, join_budgete
 
 mod streaming;
 pub use streaming::{MemoryBudget,stream_equijoin,execute_multiway};
+
+mod external_sort;
+pub use external_sort::{SortKey,SortError,external_sort};
