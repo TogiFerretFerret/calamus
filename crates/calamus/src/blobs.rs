@@ -14,7 +14,7 @@ pub struct BlobStore{root:PathBuf}
 impl BlobStore{
     /// Directory must be application-controlled and not concurrently modified
     /// outside this API. Existing blob identifiers are never overwritten.
-    pub fn open(root:impl AsRef<Path>)->Result<Self,BlobError>{let root=root.as_ref().to_path_buf();fs::create_dir_all(&root)?;Ok(Self{root})}
+    pub fn open(root:impl AsRef<Path>)->Result<Self,BlobError>{let root=root.as_ref().to_path_buf();if !fs::metadata(&root)?.is_dir(){return Err(io::Error::new(io::ErrorKind::InvalidInput,"blob root must be a pre-provisioned directory").into())}Ok(Self{root})}
     fn path(&self,id:[u8;16])->PathBuf{use std::fmt::Write as _;let mut name=String::with_capacity(32);for b in id{write!(&mut name,"{b:02x}").expect("string write");}self.root.join(name)}
     pub fn put(&self,id:[u8;16],bytes:&[u8])->Result<BlobRef,BlobError>{
         let destination=self.path(id);

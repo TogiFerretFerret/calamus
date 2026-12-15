@@ -1,0 +1,19 @@
+name: LMSpec reference integration
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'integrations/lmspec/**'
+      - 'crates/calamus-proto/src/**'
+      - 'crates/calamus/src/synchronization.rs'
+      - '.github/workflows/lmspec.yml'
+permissions:
+  contents: read
+jobs:
+  generated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: bufbuild/buf-setup-action@v1
+      - run: cargo test --manifest-path integrations/lmspec/Cargo.toml

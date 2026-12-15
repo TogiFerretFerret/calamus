@@ -68,3 +68,6 @@ pub use projection_delta::{ProjectionEvent,ProjectionCursor,ProjectionError};
 
 mod blobs;
 pub use blobs::{BlobStore,BlobRef,BlobError};
+
+mod synchronization;
+pub use synchronization::{SyncStore,SyncError,ImportResult,OutboxEntry};

@@ -1,0 +1,13 @@
+[package]
+name = "calamus-lmspec-reference"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+calamus = { path = "../../crates/calamus", features = ["protobuf-reflection"] }
+lmspec = { git = "https://github.com/hawk-2/LMSpec.git", rev = "664d2f92b13f8e01a07321adf1fc76edf73f0fe9" }
+prost = "0.14"
+prost-reflect = "0.16"
