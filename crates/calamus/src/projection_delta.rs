@@ -31,3 +31,15 @@ impl ProjectionCursor{
         }Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;use crate::schema::Scalar;
+    #[test]fn splice_roundtrip_with_duplicates(){
+        let rows=|a:&[i64]|a.iter().map(|v|vec![Scalar::I64(*v)]).collect();
+        let mut producer=ProjectionCursor::default();let mut consumer=ProjectionCursor::default();
+        consumer.apply(producer.encode(TypedEvent::Snapshot{generation:Generation(1),rows:rows(&[1,2,2,3])}).unwrap()).unwrap();
+        consumer.apply(producer.encode(TypedEvent::Replacement{from:Generation(1),to:Generation(2),rows:rows(&[1,2,4,3])}).unwrap()).unwrap();
+        assert_eq!(consumer.rows(),producer.rows());
+    }
+}

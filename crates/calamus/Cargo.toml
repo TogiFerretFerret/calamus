@@ -40,3 +40,7 @@ protobuf-reflection = ["calamus-proto/reflection"]
 [[bench]]
 name = "scale"
 harness = false
+
+[[bench]]
+name = "typed"
+harness = false

@@ -4,7 +4,7 @@
 use calamus_format::{self as format, Header, PageError};
 use calamus_io::PageDevice;
 use calamus_types::{Generation, PageId};
-use std::{collections::HashMap, io, sync::Mutex};
+use std::{collections::HashMap, io, sync::{Mutex,atomic::{AtomicU64,Ordering}}};
 
 #[derive(Debug)]
 pub enum PagerError {
@@ -76,9 +76,14 @@ impl Cache {
     }
 }
 
+#[derive(Clone,Copy,Debug,Default,Eq,PartialEq)]
+pub struct PagerStats{pub hits:u64,pub misses:u64,pub pages_written:u64,pub flushes:u64,pub bytes_read:u64,pub bytes_written:u64}
+#[derive(Default)]
+struct Counters{hits:AtomicU64,misses:AtomicU64,writes:AtomicU64,flushes:AtomicU64,reads:AtomicU64}
 pub struct Pager<D> {
     device: D,
     cache: Vec<Mutex<Cache>>,
+    counters:Counters,
 }
 
 impl<D: PageDevice> Pager<D> {
@@ -92,7 +97,7 @@ impl<D: PageDevice> Pager<D> {
         }
         let shards = capacity.clamp(1, 16);
         let cache = (0..shards).map(|i| Mutex::new(Cache::new(capacity / shards + usize::from(i < capacity % shards)))).collect();
-        Ok(Self { device, cache })
+        Ok(Self { device, cache,counters:Counters::default() })
     }
 
     fn shard(&self, id: PageId) -> &Mutex<Cache> { &self.cache[(id.0 % self.cache.len() as u64) as usize] }
@@ -103,11 +108,14 @@ impl<D: PageDevice> Pager<D> {
             if entry.header.generation > maximum {
                 return Err(PagerError::FutureGeneration { maximum, actual: entry.header.generation });
             }
+            self.counters.hits.fetch_add(1,Ordering::Relaxed);
             entry.used = true;
             return Ok((entry.header, entry.payload.clone()));
         }
+        self.counters.misses.fetch_add(1,Ordering::Relaxed);
         let mut page = vec![0; self.device.page_size()];
         self.device.read_page(id, &mut page)?;
+        self.counters.reads.fetch_add(1,Ordering::Relaxed);
         let (header, payload) = format::decode(&page)?;
         if header.id != id {
             return Err(PagerError::WrongPage { expected: id, actual: header.id });
@@ -127,6 +135,7 @@ impl<D: PageDevice> Pager<D> {
         let mut cache = self.shard(header.id).lock().map_err(|_| io::Error::other("cache poisoned"))?;
         cache.invalidate(header.id);
         self.device.write_page(header.id, &page)?;
+        self.counters.writes.fetch_add(1,Ordering::Relaxed);
         Ok(())
     }
 
@@ -139,9 +148,13 @@ impl<D: PageDevice> Pager<D> {
         let mut n=0; for shard in &self.cache { n += shard.lock().map_err(|_| io::Error::other("cache poisoned"))?.entries.len(); } Ok(n)
     }
 
+    /// Monotonic process-lifetime page-level counters, not OS/device I/O.
+    pub fn stats(&self)->PagerStats{let load=|n:&AtomicU64|n.load(Ordering::Relaxed);let size=self.device.page_size() as u64;let writes=load(&self.counters.writes);PagerStats{hits:load(&self.counters.hits),misses:load(&self.counters.misses),pages_written:writes,flushes:load(&self.counters.flushes),bytes_read:load(&self.counters.reads).saturating_mul(size),bytes_written:writes.saturating_mul(size)}}
+
     /// Device flush, not transaction commit or root publication.
     pub fn flush(&self) -> Result<(), PagerError> {
         self.device.flush()?;
+        self.counters.flushes.fetch_add(1,Ordering::Relaxed);
         Ok(())
     }
 }

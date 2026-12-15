@@ -136,3 +136,16 @@ fn streaming_and_cross_collection_optimizer(){
     let (strategy,rows)=join_collections(&tx,&a,&b,&JoinQuery{left:&q,right:&r,left_column:0,right_column:0,max_rows:10,max_bytes:4096}).unwrap();
     assert_eq!(strategy,JoinStrategy::PersistentIndex);assert_eq!(rows.len(),3);
 }
+
+#[test]
+fn covering_and_persistent_statistics(){
+    use calamus::{plan::TypedQuery,expr::FieldPredicate};
+    let db=Database::default();let mut t=db.begin().unwrap();
+    let c=ManagedCollection::create(&mut t,"stats","item-v1",ItemCodec,vec![unique()]).unwrap();
+    for i in 0..8i64{c.put(&mut t,&i.to_be_bytes(),&Item{due:i,course:"math".into(),done:false}).unwrap();}
+    let stats=c.analyze(&mut t,8,100000).unwrap();assert_eq!(stats.rows,8);assert_eq!(stats.fields["due"].distinct_sample,8);
+    assert_eq!(c.verify_indexes(&t,10,100000).unwrap(),8);
+    t.commit().unwrap();let t=db.begin().unwrap();assert_eq!(c.statistics(&t).unwrap(),Some(stats));
+    let q=TypedQuery::new().filter(Item::field_course().eq("math".into()).and(Item::field_due().ge(5))).select(Item::field_due()).order_by(Item::field_due(),true);
+    assert_eq!(c.project(&t,&q).unwrap(),vec![vec![Scalar::I64(7)],vec![Scalar::I64(6)],vec![Scalar::I64(5)]]);
+}

@@ -1,0 +1,16 @@
+name: Typed workload
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'crates/calamus/benches/typed.rs'
+      - '.github/workflows/typed-bench.yml'
+permissions:
+  contents: read
+jobs:
+  typed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo bench -p calamus --bench typed
