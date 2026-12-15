@@ -8,6 +8,8 @@ mod metadata;
 mod incremental;
 mod decoded;
 mod recovery;
+mod maintenance;
+pub use maintenance::{StorageStats,new_backup_device,sync_backup_parent};
 pub use incremental::CollectionProgress;
 pub use reclaim::ReclaimStats;
 pub use cursor::Cursor;

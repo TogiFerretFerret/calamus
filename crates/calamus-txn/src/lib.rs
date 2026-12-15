@@ -7,6 +7,8 @@
 mod history;
 mod group;
 mod watch;
+mod backup;
+pub use backup::BackupReport;
 pub use watch::{CommitWatch, WatchKey};
 /// Reserved managed catalog and index namespace.
 pub const MANAGED_PREFIX: &[u8] = b"\xffCLM\x01";
@@ -61,6 +63,7 @@ pub enum TxnError {
     ByteBudgetExceeded,
     ReservedNamespace,
     SubscriptionLimit,
+    BackupIo(std::io::Error),
     GroupPublication { uncertain: bool, detail: String },
     SerializationCycle { transaction: u64 },
     Tree(TreeError),

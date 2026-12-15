@@ -152,3 +152,6 @@ mod differential_crc{
         }
     }
 }
+
+/// CRC32C over arbitrary bytes (no page-envelope field substitution).
+pub fn crc32c(bytes:&[u8])->u32{!extend(!0,bytes)}

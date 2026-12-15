@@ -118,3 +118,29 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
         let mut k=self.descriptor.index_prefix(&index.name);for v in values{v.encode(&mut k);}k
     }
 }
+
+impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
+    /// Audit all index entries against decoded primary rows. No mutation is
+    /// performed; rebuild_indexes is the explicit repair operation.
+    pub fn verify_indexes(&self,tx:&Transaction,max_rows:usize,max_bytes:usize)->Result<usize,ManagedError<C::Error>>{
+        PersistentCatalog::require(tx,&self.descriptor)?;
+        let prefix=self.descriptor.record_prefix();
+        let rows=tx.range_budgeted(Some(&prefix),key::prefix_end(&prefix).as_deref(),max_rows,max_bytes)?;
+        let mut count=0usize;
+        for index in &self.descriptor.schema.indexes{
+            let mut expected=BTreeMap::new();let mut bytes=0usize;
+            for (k,v) in &rows{
+                let id=&k[prefix.len()..];let record=self.decode(v)?;self.validate(&record)?;
+                let index_key=self.index_key(&record,index,id)?;
+                bytes=bytes.saturating_add(index_key.len()).saturating_add(id.len());
+                if bytes>max_bytes{return Err(ManagedError::Limit)}
+                if expected.insert(index_key,id.to_vec()).is_some(){return Err(ManagedError::Corrupt)}
+            }
+            let prefix=self.descriptor.index_prefix(&index.name);
+            let actual:BTreeMap<_,_>=tx.range_budgeted(Some(&prefix),key::prefix_end(&prefix).as_deref(),max_rows,max_bytes)?.into_iter().collect();
+            if actual!=expected{return Err(ManagedError::Corrupt)}
+            count=count.checked_add(actual.len()).ok_or(ManagedError::Limit)?;
+        }
+        Ok(count)
+    }
+}
