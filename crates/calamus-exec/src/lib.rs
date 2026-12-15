@@ -65,3 +65,6 @@ mod tests {
 
 mod relational;
 pub use relational::{Relation, RelError, JoinKind, Aggregate, join, join_budgeted, aggregate, RelPlan, execute_relation};
+
+mod streaming;
+pub use streaming::{MemoryBudget,stream_equijoin,execute_multiway};

@@ -58,3 +58,7 @@ mod tests {
 
 mod view_subscription;
 pub use view_subscription::{ViewSource,ViewSubscription,ViewError};
+
+mod covering;
+mod statistics;
+pub use statistics::{CollectionStatistics,FieldStatistics};

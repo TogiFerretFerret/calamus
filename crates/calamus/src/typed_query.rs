@@ -11,6 +11,7 @@ impl<R:Record,C:Codec<R>> ManagedCollection<R,C>{
     }
     pub fn project(&self,tx:&Transaction,q:&TypedQuery<R>)->Result<Vec<ProjectedRow>,ManagedError<C::Error>>{
         let plan=self.explain(q)?;
+        if let Some(rows)=self.covering_project(tx,&plan)?{return Ok(rows)}
         if plan.spec.order.is_empty() && !plan.spec.distinct && matches!(plan.access,IndexAccess::Scan){
             let mut out=Vec::new();let mut bytes=0usize;
             self.stream_project(tx,q,|row|{bytes=bytes.saturating_add(row_bytes(&row));if bytes>plan.spec.max_bytes{return Err(ManagedError::Limit)}out.push(row);Ok(true)})?;

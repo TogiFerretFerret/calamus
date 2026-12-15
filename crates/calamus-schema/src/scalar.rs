@@ -113,3 +113,34 @@ impl Scalar{
         std::mem::size_of::<Self>().saturating_add(match self{Self::String(v)=>v.len(),Self::Bytes(v)=>v.len(),_=>0})
     }
 }
+
+impl Scalar{
+    /// Decode one self-delimiting ordered scalar, leaving subsequent tuple fields.
+    pub fn decode_prefix(input:&mut &[u8])->Option<Self>{
+        fn take<'a>(input:&mut &'a[u8],n:usize)->Option<&'a[u8]>{if n>input.len(){return None}let(a,b)=input.split_at(n);*input=b;Some(a)}
+        fn n64(input:&mut &[u8])->Option<u64>{Some(u64::from_be_bytes(take(input,8)?.try_into().ok()?))}
+        let tag=take(input,1)?[0];
+        Some(match tag{
+            0=>Self::Null,
+            1=>Self::Bool(match take(input,1)?[0]{0=>false,1=>true,_=>return None}),
+            2=>Self::U64(n64(input)?),3=>Self::I64((n64(input)?^(1<<63)) as i64),
+            4=>{let n=n64(input)?;Self::F64(f64::from_bits(if n>>63==1{n^(1<<63)}else{!n}))},
+            5|6=>{let mut bytes=Vec::new();loop{let b=take(input,1)?[0];if b!=0{bytes.push(b);continue}match take(input,1)?[0]{0=>break,255=>bytes.push(0),_=>return None}}if tag==5{Self::String(String::from_utf8(bytes).ok()?)}else{Self::Bytes(bytes)}},
+            7=>Self::U128(u128::from_be_bytes(take(input,16)?.try_into().ok()?)),
+            8=>Self::I128((u128::from_be_bytes(take(input,16)?.try_into().ok()?)^(1<<127)) as i128),
+            9=>Self::Uuid(take(input,16)?.try_into().ok()?),
+            10=>Self::Timestamp((n64(input)?^(1<<63)) as i64),
+            11=>Self::Enum(i32::try_from((n64(input)?^(1<<63)) as i64).ok()?),
+            _=>return None,
+        })
+    }
+}
+#[cfg(test)]
+mod decoding{
+    use super::*;
+    #[test]fn scalar_tuple_roundtrip(){
+        let values=[Scalar::Null,Scalar::Bool(true),Scalar::U64(u64::MAX),Scalar::I64(i64::MIN),Scalar::F64(-0.0),Scalar::F64(f64::NAN),Scalar::String("x\0y".into()),Scalar::Bytes(vec![0,255]),Scalar::U128(u128::MAX),Scalar::I128(i128::MIN),Scalar::Uuid([4;16]),Scalar::Timestamp(-1),Scalar::Enum(-5)];
+        let mut encoded=Vec::new();for v in &values{v.encode(&mut encoded)}
+        let mut input=encoded.as_slice();for v in values{assert_eq!(Scalar::decode_prefix(&mut input),Some(v));}assert!(input.is_empty());
+    }
+}

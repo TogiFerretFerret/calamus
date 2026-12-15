@@ -69,3 +69,6 @@ mod tests {
 
 mod typed;
 pub use typed::{TypedQuery, QuerySpec, TypedPlan, IndexAccess, Order, PlanError, plan_typed};
+
+mod multiway;
+pub use multiway::{JoinEdge,RelationEstimate,JoinOrder,JoinOrderError,optimize_join_order};
