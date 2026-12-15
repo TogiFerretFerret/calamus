@@ -1,0 +1,12 @@
+[package]
+name = "calamus-comparison"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+calamus = { path = "../../crates/calamus" }
+redb = "2.4"
+rusqlite = { version = "0.32", features = ["bundled"] }

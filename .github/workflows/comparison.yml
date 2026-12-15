@@ -1,0 +1,16 @@
+name: Database comparison
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'benchmarks/compare/**'
+      - '.github/workflows/comparison.yml'
+permissions:
+  contents: read
+jobs:
+  comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo run --release --manifest-path benchmarks/compare/Cargo.toml
