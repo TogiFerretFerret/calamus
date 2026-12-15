@@ -58,3 +58,7 @@ cargo bench -p calamus --bench scale
 ```
 
 Licensed under [MIT](LICENSE).
+
+## Release candidate and maintenance
+
+Calamus 0.1.0-alpha.1 is an experimental candidate. See [release policy](docs/release.md), [maintenance](docs/maintenance.md), [reference integration](docs/integration.md), [extended roadmap](docs/roadmap.md) and [changelog](CHANGELOG.md). No crates.io release has been made by the candidate workflow.

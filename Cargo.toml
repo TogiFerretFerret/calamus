@@ -25,34 +25,36 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
+repository = "https://github.com/TogiFerretFerret/calamus"
+readme = "README.md"
 publish = false
 
 [workspace.dependencies]
-calamus = { path = "crates/calamus" }
-calamus-types = { path = "crates/calamus-types" }
-calamus-format = { path = "crates/calamus-format" }
-calamus-io = { path = "crates/calamus-io" }
-calamus-pager = { path = "crates/calamus-pager" }
-calamus-alloc = { path = "crates/calamus-alloc" }
-calamus-tree = { path = "crates/calamus-tree" }
-calamus-key = { path = "crates/calamus-key" }
-calamus-mvcc = { path = "crates/calamus-mvcc" }
-calamus-graph = { path = "crates/calamus-graph" }
-calamus-txn = { path = "crates/calamus-txn" }
-calamus-catalog = { path = "crates/calamus-catalog" }
-calamus-schema = { path = "crates/calamus-schema" }
-calamus-codec = { path = "crates/calamus-codec" }
-calamus-expr = { path = "crates/calamus-expr" }
-calamus-plan = { path = "crates/calamus-plan" }
-calamus-exec = { path = "crates/calamus-exec" }
-calamus-reactive = { path = "crates/calamus-reactive" }
-calamus-derive = { path = "crates/calamus-derive" }
-calamus-proto = { path = "crates/calamus-proto" }
-calamus-cli = { path = "crates/calamus-cli" }
+calamus = { path = "crates/calamus", version = "=0.1.0-alpha.1" }
+calamus-types = { path = "crates/calamus-types", version = "=0.1.0-alpha.1" }
+calamus-format = { path = "crates/calamus-format", version = "=0.1.0-alpha.1" }
+calamus-io = { path = "crates/calamus-io", version = "=0.1.0-alpha.1" }
+calamus-pager = { path = "crates/calamus-pager", version = "=0.1.0-alpha.1" }
+calamus-alloc = { path = "crates/calamus-alloc", version = "=0.1.0-alpha.1" }
+calamus-tree = { path = "crates/calamus-tree", version = "=0.1.0-alpha.1" }
+calamus-key = { path = "crates/calamus-key", version = "=0.1.0-alpha.1" }
+calamus-mvcc = { path = "crates/calamus-mvcc", version = "=0.1.0-alpha.1" }
+calamus-graph = { path = "crates/calamus-graph", version = "=0.1.0-alpha.1" }
+calamus-txn = { path = "crates/calamus-txn", version = "=0.1.0-alpha.1" }
+calamus-catalog = { path = "crates/calamus-catalog", version = "=0.1.0-alpha.1" }
+calamus-schema = { path = "crates/calamus-schema", version = "=0.1.0-alpha.1" }
+calamus-codec = { path = "crates/calamus-codec", version = "=0.1.0-alpha.1" }
+calamus-expr = { path = "crates/calamus-expr", version = "=0.1.0-alpha.1" }
+calamus-plan = { path = "crates/calamus-plan", version = "=0.1.0-alpha.1" }
+calamus-exec = { path = "crates/calamus-exec", version = "=0.1.0-alpha.1" }
+calamus-reactive = { path = "crates/calamus-reactive", version = "=0.1.0-alpha.1" }
+calamus-derive = { path = "crates/calamus-derive", version = "=0.1.0-alpha.1" }
+calamus-proto = { path = "crates/calamus-proto", version = "=0.1.0-alpha.1" }
+calamus-cli = { path = "crates/calamus-cli", version = "=0.1.0-alpha.1" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

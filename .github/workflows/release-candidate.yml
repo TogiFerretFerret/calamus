@@ -1,0 +1,40 @@
+name: Release candidate
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Cargo.toml'
+      - 'crates/**/Cargo.toml'
+      - 'docs/release.md'
+      - '.github/workflows/release-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --workspace --all-features
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo doc --workspace --all-features --no-deps
+      - name: Package candidate in isolated staging checkout (never publish)
+        run: |
+          mkdir "$RUNNER_TEMP/candidate"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/candidate"
+          cd "$RUNNER_TEMP/candidate"
+          sed -i 's/^publish = false$/publish = true/' Cargo.toml
+          for crate in crates/*; do cp LICENSE "$crate/LICENSE"; done
+          cargo package --workspace --allow-dirty --no-verify
+          mkdir -p "$GITHUB_WORKSPACE/release-artifacts"
+          cp target/package/*.crate "$GITHUB_WORKSPACE/release-artifacts/"
+          cd "$GITHUB_WORKSPACE/release-artifacts"
+          sha256sum *.crate > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calamus-alpha-crates
+          path: release-artifacts/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calamus-rustdoc
+          path: target/doc/
